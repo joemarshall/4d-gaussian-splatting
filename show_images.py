@@ -125,9 +125,9 @@ def graph_camera_positions_3d(
     frame_zero_cameras = {}
     for _, cameras in camera_sets:
         for cam_data in cameras:
-            camera_id, frame_id = camera_id_and_frame_from_path(cam_data[1].image_name)
+            camera_id, frame_id = camera_id_and_frame_from_path(cam_data.cam.image_name)
             if frame_id == 0 and camera_id not in frame_zero_cameras:
-                frame_zero_cameras[camera_id] = cam_data[1]
+                frame_zero_cameras[camera_id] = cam_data.cam
 
     if len(frame_zero_cameras) == 0:
         print("No frame-0 camera positions found to plot")
@@ -394,14 +394,14 @@ def render_set(model_path, iteration, views, gaussians, pipeline, background):
             )
 
             rendering = render_wrapper(
-                view[1].cuda(),
+                view.cam.cuda(),
                 gaussians,
                 pipeline,
                 background,
                 tensor_gradient_2d_buffer,
             )["render"]
-            if view[0] is not None:
-                gt = view[0][0:3, :, :]
+            if view.img is not None:
+                gt = view.img[0:3, :, :]
                 combined = torch.cat([gt, rendering], dim=1)
                 torchvision.utils.save_image(combined, render_path / f"{idx:05d}.png")
             else:
@@ -441,7 +441,7 @@ try:
 
 
 
-                viewpoint_camera = scene.getTrainCameras()[0][1].cuda()
+                viewpoint_camera = scene.getTrainCameras()[0].cam.cuda()
                 viewmatrix = viewpoint_camera.world_view_transform
                 projmatrix = viewpoint_camera.full_proj_transform
                 tanfovx = math.tan(viewpoint_camera.FoVx * 0.5)
@@ -682,40 +682,41 @@ try:
                     cam_after = other_camera_info[
                         other_cameras[min(other_cam_index + 1, len(other_cameras) - 1)]
                     ]
-                    new_cam = deepcopy(cam[1])
+                    new_cam = deepcopy(cam.cam)
                     # print(
                     #     f"Lerping transform! Camera: {camera_id}, Frame: {frame_id}, Frame fraction: {frame_fraction}, Between: {other_cameras[other_cam_index], other_cameras[min(other_cam_index+1, len(other_cameras)-1)]}"
                     # )
                     cam_before_transform = cam_before
                     new_cam.lerp_transform(cam_before, cam_after, lerp_factor)
-                    lerped_cameras.append((name, (cam[0], new_cam)))
+                    lerped_cameras.append((name, cam._replace(cam=new_cam)))
 
                 sorted_lerped_cameras = sorted(
                     lerped_cameras,
                     key=lambda item: camera_id_and_frame_from_path(
-                        item[1][1].image_name
+                        item[1].cam.image_name
                     )[1],
                 )
                 playback_input_views = []
-                for _, (_, cam) in sorted_lerped_cameras:
+                for _, sample in sorted_lerped_cameras:
+                    cam = sample.cam
                     # Camera.R/T are the world-to-view extrinsics expected by FoVPerspectiveCameras.
                     cam_R = torch.as_tensor(cam.R, dtype=torch.float32, device="cuda").transpose(0, 1)
                     cam_T = torch.as_tensor(cam.T, dtype=torch.float32, device="cuda")
                     cam_fov_x = float(cam.FoVx)
                     cam_fov_y = float(cam.FoVy)
                     playback_input_views.append((cam_R, cam_T, cam_fov_x, cam_fov_y))
-                render_width = int(sorted_lerped_cameras[0][1][1].image_width)
-                render_height = int(sorted_lerped_cameras[0][1][1].image_height)
+                render_width = int(sorted_lerped_cameras[0][1].cam.image_width)
+                render_height = int(sorted_lerped_cameras[0][1].cam.image_height)
                 default_fov_x = playback_input_views[0][2]
                 default_fov_y = playback_input_views[0][3]
 
                 if args.graph_camera_positions:
                     lerp_track_positions = [
-                        entry[1][1].camera_center.detach().cpu()
+                        entry[1].cam.camera_center.detach().cpu()
                         for entry in sorted_lerped_cameras
                     ]
                     lerp_track_pose_cameras = [
-                        entry[1][1] for entry in sorted_lerped_cameras
+                        entry[1].cam for entry in sorted_lerped_cameras
                     ]
                     graph_camera_positions_3d(
                         camera_sets,

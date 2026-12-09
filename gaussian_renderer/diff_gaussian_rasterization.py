@@ -149,7 +149,7 @@ def rasterize_gaussians(
     # for x in all_results[0:7]:
     #     print("FWD OUT:", type(x), x.shape if isinstance(x, torch.Tensor) else None)
     return all_results[
-        0:7
+        0:12
     ]  # return the tensors we actually want, and not those needed for backward pass
 
 
@@ -652,7 +652,7 @@ def _backward_op(
             grad_rotations,
             grad_rotations_r,
         ) = C_rasterize_gaussians_backward(*args)
-
+    #print("GF!",grad_flow.shape,torch.amax(grad_flow,dim=(1,2)),torch.amin(grad_flow,dim=(1,2)))
     grads = (
         grad_means3D,
         grad_means2D,
@@ -781,17 +781,17 @@ class GaussianRasterizer(nn.Module):
         raster_settings = self.raster_settings
 
         if ts is None:
-            ts = torch.Tensor([])
+            ts = torch.tensor([],device=means3D.device)
         if scales is None:
-            scales = torch.Tensor([])
+            scales = torch.tensor([],device=means3D.device)
         if scales_t is None:
-            scales_t = torch.Tensor([])
+            scales_t = torch.tensor([],device=means3D.device)
         if rotations is None:
-            rotations = torch.Tensor([])
+            rotations = torch.tensor([],device=means3D.device)
         if rotations_r is None:
-            rotations_r = torch.Tensor([])
+            rotations_r = torch.tensor([],device=means3D.device)
         if cov3D_precomp is None:
-            cov3D_precomp = torch.Tensor([])
+            cov3D_precomp = torch.tensor([],device=means3D.device)
 
         # Restructure arguments the way that the C++ lib expects them
         # n.b. no colour arguments needed because we're only rendering opacity
@@ -893,26 +893,26 @@ class GaussianRasterizer(nn.Module):
             )
 
         if shs_dc is None:
-            shs_dc = torch.Tensor([])
+            shs_dc = torch.tensor([],device=means3D.device)
         if shs_ac is None:
-            shs_ac = torch.Tensor([])
+            shs_ac = torch.tensor([],device=means3D.device)
         if colors_precomp is None:
-            colors_precomp = torch.Tensor([])
+            colors_precomp = torch.tensor([],device=means3D.device)
         if flow_2d is None:
-            flow_2d = torch.Tensor([])
+            flow_2d = torch.tensor([],device=means3D.device)
 
         if ts is None:
-            ts = torch.Tensor([])
+            ts = torch.tensor([],device=means3D.device)
         if scales is None:
-            scales = torch.Tensor([])
+            scales = torch.tensor([],device=means3D.device)
         if scales_t is None:
-            scales_t = torch.Tensor([])
+            scales_t = torch.tensor([],device=means3D.device)
         if rotations is None:
-            rotations = torch.Tensor([])
+            rotations = torch.tensor([],device=means3D.device)
         if rotations_r is None:
-            rotations_r = torch.Tensor([])
+            rotations_r = torch.tensor([],device=means3D.device)
         if cov3D_precomp is None:
-            cov3D_precomp = torch.Tensor([])
+            cov3D_precomp = torch.tensor([],device=means3D.device)
 
         # Invoke C++/CUDA rasterization routine
         return rasterize_gaussians(
@@ -1019,7 +1019,7 @@ def C_rasterize_gaussians(
     )
     # print("C++ rasterizer called with args:")
     # for x in args:
-    #      print(type(x),x.device if hasattr(x,"device") else "N/A",x.shape if hasattr(x,"shape") else "")
+    #       print(type(x),x.device if hasattr(x,"device") else "N/A",x.shape if hasattr(x,"shape") else "")
     return _C.rasterize_gaussians(*args)
 
 

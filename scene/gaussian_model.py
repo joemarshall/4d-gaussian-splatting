@@ -285,15 +285,36 @@ class GaussianModel:
             self.training = False
         print("Model restored with {} points.".format(self._xyz.shape))
 
+
+        
+
+        # l = self._rotation[:1].detach()
+        # r = self._rotation_r[:1].detach()
+        # s = self.get_scaling_xyzt[:1]
+
+        # M1 = build_scaling_rotation_4d(
+        #     s,
+        #     l,
+        #     r,
+        # )
+
+        # M2 = build_rotation_4d(l, r)
+
+        # print(M1[0],M2[0],l,r)
+#        assert(False)
+
+
+
         if type(self.spatial_lr_scale) != float:
             self.spatial_lr_scale = float(self.spatial_lr_scale)
 
         total_params = 0
         for k, v in model_args.items():
             if isinstance(v, torch.Tensor):
-                print(k, v.shape)
+                print(k, v.shape,v.device)
                 total_params += np.prod(v.shape)
         print("Total number of parameters: ", total_params)
+        print(self.get_rotation)
 
     def capture(self):
         # make sure we're not filtering when we save
@@ -569,6 +590,7 @@ class GaussianModel:
         if pcd.rotations is not None:
             # we've been given a 3d rotation, use it
             rots = torch.from_numpy(pcd.rotations).float().cuda()
+            rots = self.rotation_activation(rots)
         else:
             # no 3d rotation by default
             rots = torch.zeros((fused_point_cloud.shape[0], 4), device="cuda")
@@ -597,6 +619,7 @@ class GaussianModel:
                 fused_times = fused_times + durations / 2.0
                 scales_t = torch.log(durations)
             if self.rot_4d:
+                # right rotations must be inverse of second for 4d 
                 rots_r = rots.clone()
 
         opacities = inverse_sigmoid(

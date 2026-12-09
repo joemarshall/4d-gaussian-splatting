@@ -65,6 +65,25 @@ class SceneInfo(NamedTuple):
     nerf_normalization: dict
     ply_path: str
 
+    def clip_to_duration(self, duration):
+        """return a new sceneinfo which has train_cameras clipped to the given duration"""
+        if duration <= 0.0:
+            return self
+
+        if not self.train_cameras:
+            return self._replace(train_cameras=[])
+
+        min_timestamp = min(cam.timestamp for cam in self.train_cameras)
+        max_timestamp = max(cam.timestamp for cam in self.train_cameras)
+        if max_timestamp - min_timestamp <= duration:
+            return self
+
+        clipped_train_cameras = [
+            cam for cam in self.train_cameras if cam.timestamp - min_timestamp <= duration
+        ]
+
+        return self._replace(train_cameras=clipped_train_cameras)
+
     def with_copied_cameras(self, num_copies):
         """return a new sceneinfo which has train_cameras repeated num_copies time,
         with timestamps offset by the last timestamp of the previous copy plus one frame delta
@@ -259,7 +278,8 @@ def makePointCloudFromImages(
     def load_frame(batch):
         frame = []
         for idx in batch:
-            image, cam, depth, flow = dataset[idx]
+            sample = dataset[idx]
+            image, cam, depth = sample.img, sample.cam, sample.depth
             depth = transform_depth_to_image_size(depth, image)
             rays_o, rays_d = cam.get_rays()
             wvt = cam.world_view_transform.to(TENSOR_DEVICE)
@@ -469,7 +489,7 @@ def makePointCloudFromImages(
     from utils.pointdistance4d import find2d_nearest_points
 
     for idx in dataset.get_indices_for_timestamp(timestamps[0]):
-        _, cam, _, _ = dataset[idx]
+        cam = dataset[idx].cam
         _, rays_d = cam.get_rays()
         # scale multiplier for a 1 pixel move at distance 1
         ray_scale_multiplier = torch.linalg.vector_norm(

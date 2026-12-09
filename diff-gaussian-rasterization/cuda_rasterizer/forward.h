@@ -24,6 +24,7 @@ namespace FORWARD
 	void preprocess(int P, int D, int D_t, int M,
 		const float* orig_points,
 		float* out_means3D,
+		float* out_2d_flows,
 		const float* ts,
 		const glm::vec3* scales,
 		const float* scales_t,
@@ -64,7 +65,7 @@ namespace FORWARD
 		int W, int H,
 		const float2* points_xy_image,
 		const float* features,
-		const float* flows,
+		float* out_2d_flows,
 		const int* metric_map, // optional
 		const float* depths,
 		const float4* conic_opacity,

@@ -51,6 +51,7 @@ if __name__ == "__main__":
         loss_ssim,
         loss_l1,
         loss_depth,
+        loss_optical_flow,
     )
     from gaussian_renderer import render
     import sys
@@ -163,7 +164,13 @@ if __name__ == "__main__":
         iteration,            
     ):
         for batch_idx in range(batch_size):
-            gt_image, viewpoint_cam, gt_depth, gt_flow = batch_data[batch_idx]
+            sample = batch_data[batch_idx]
+            gt_image, viewpoint_cam, gt_depth, gt_flow = (
+                sample.img,
+                sample.cam,
+                sample.depth,
+                sample.flow,
+            )
             if batch_idx == batch_size-1:
                 gt_image_last = gt_image
             gt_image = gt_image.detach().to(device="cuda", non_blocking=True).detach()
@@ -171,6 +178,11 @@ if __name__ == "__main__":
             gt_depth = (
                 gt_depth.to(device="cuda", non_blocking=True).detach()
                 if gt_depth is not None
+                else None
+            )
+            gt_flow = (
+                gt_flow.to(device="cuda", non_blocking=True).detach()
+                if gt_flow is not None
                 else None
             )
             
@@ -195,7 +207,13 @@ if __name__ == "__main__":
 
         loss_items = {}
         for batch_idx in range(batch_size):
-            gt_image, viewpoint_cam, gt_depth, gt_flow = batch_data[batch_idx]
+            sample = batch_data[batch_idx]
+            gt_image, viewpoint_cam, gt_depth, gt_flow = (
+                sample.img,
+                sample.cam,
+                sample.depth,
+                sample.flow,
+            )
             batch_data[batch_idx]=None
             if SHOW_TIMINGS:
                 times.append(("before_gt_image", time.monotonic()))
@@ -209,6 +227,13 @@ if __name__ == "__main__":
                 if gt_depth is not None
                 else None
             )
+            gt_flow = (
+                gt_flow.to(device="cuda", non_blocking=True).detach()
+                if gt_flow is not None
+                else None
+            )
+            gt_flow = gt_flow[0][0]
+
             if SHOW_TIMINGS:
                 times.append(("gt_image", time.monotonic()))
             #track_tensor_release(gt_image, f"gt_image_{batch_idx}",raise_exception=False)
@@ -236,8 +261,14 @@ if __name__ == "__main__":
                 ("L1", 1.0, loss_l1),
                 ("SSIM", opt.lambda_dssim, loss_ssim),
                 #("Opacity", opt.lambda_opa_bistable, loss_bistable_opacity),
-                ("Depth", opt.lambda_depth, loss_depth),
+                ("Depth", opt.lambda_depth, loss_depth)
             ]
+            if gt_flow is not None:
+                losses.append(
+                    ("Flow",opt.lambda_optical_flow, loss_optical_flow))
+
+
+
             #show_referrers(gt_image, "before loss",f"gt_image_{batch_idx}")
             # with record_function("PROFILE_loss"):
             loss_dict = combine_losses(
@@ -245,6 +276,7 @@ if __name__ == "__main__":
                 render_pkg,
                 gt_image,
                 gt_depth,
+                gt_flow,
                 gaussians,
                 opt,
                 divisor=batch_size,
@@ -419,6 +451,7 @@ if __name__ == "__main__":
         batch_size,
         prune_short_timespan_iters=None,
         generate_prefilter_masks=False,
+        clip_duration=None
     ):
 
         if dataset.frame_ratio > 1:
@@ -468,6 +501,7 @@ if __name__ == "__main__":
             num_pts=num_pts,
             num_pts_ratio=num_pts_ratio,
             time_duration=time_duration,
+            clip_duration=clip_duration
         )
         loaded_checkpoint = False
         if checkpoint == "auto_latest":
@@ -659,9 +693,9 @@ if __name__ == "__main__":
 
                 total_training_points += batch_size
 
-                ts_batch = batch_data[0][1].timestamp
+                ts_batch = batch_data[0].cam.timestamp
                 batch_data = [
-                    (data[0], data[1].cuda(), data[2],data[3])
+                    data._replace(cam=data.cam.cuda())
                     for data in batch_data
                 ]
 
@@ -669,7 +703,7 @@ if __name__ == "__main__":
                     times.append(("batch", time.monotonic()))
 
                 # set gaussians to only update the visible timestamps for this batch
-                gaussians.filter_visible_timestamps([b[1].timestamp for b in batch_data])
+                gaussians.filter_visible_timestamps([b.cam.timestamp for b in batch_data])
 
                 if tensor_gradient_2d_buffer.shape[0] != gaussians.get_xyz.shape[0]:
                     tensor_gradient_2d_buffer = (
@@ -895,7 +929,9 @@ if __name__ == "__main__":
         print("\nGenerating prefilter masks for all training timestamps...")
         train_cameras = scene.getTrainCameras()
         # Collect unique timestamps from (gt_image, camera) pairs
-        timestamps = sorted(set(float(cam.timestamp) for _, cam in train_cameras))
+        timestamps = sorted(
+            set(float(sample.cam.timestamp) for sample in train_cameras)
+        )
         masks = gaussians.generate_prefilter_masks(timestamps)
         save_path = os.path.join(dataset.model_path, "prefilter_masks.pt")
         torch.save(masks, save_path)
@@ -1025,7 +1061,13 @@ if __name__ == "__main__":
                     ssim_test = 0.0
                     msssim_test = 0.0
                     for idx, batch_data in enumerate(tqdm(config["range"])):
-                        gt_image, viewpoint, gt_depth, gt_flow = config["cameras"][idx]
+                        sample = config["cameras"][idx]
+                        gt_image, viewpoint, gt_depth, gt_flow = (
+                            sample.img,
+                            sample.cam,
+                            sample.depth,
+                            sample.flow,
+                        )
                         gt_image = gt_image.cuda()
                         viewpoint = viewpoint.cuda()
 
@@ -1121,6 +1163,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=6666)
     parser.add_argument("--exhaust_test", action="store_true")
     parser.add_argument("--logpath", type=str, default="")
+    parser.add_argument("--clip_duration",type=float, default=0.0, help="If > 0, clip the dataset to this duration (in seconds) for faster testing.")
     parser.add_argument(
         "--prune_short_timespan_iters",
         nargs="+",
@@ -1209,7 +1252,7 @@ if __name__ == "__main__":
             args.start_checkpoint,
             args.debug_from,
             args.gaussian_dim,
-            args.time_duration,
+            args.time_duration,            
             args.num_pts,
             args.num_pts_ratio,
             args.rot_4d,
@@ -1217,6 +1260,7 @@ if __name__ == "__main__":
             args.batch_size,
             prune_short_timespan_iters=args.prune_short_timespan_iters,
             generate_prefilter_masks=args.generate_prefilter_masks,
+            clip_duration=args.clip_duration
         )
         # All done
         print("\nTraining complete.")

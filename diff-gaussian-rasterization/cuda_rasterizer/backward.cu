@@ -693,11 +693,40 @@ __device__ void computeCov3D(int idx, const glm::vec3 scale, float mod, const gl
 }
 
 
+// for projecting flow from pixels into 3d
+__device__ float3 pixelsToFlow3d(
+	// mean of point (used for depth)
+    const float3& p,
+    const float* __restrict__ projmatrix,
+    int W, int H,
+    float dL_du_pix,
+    float dL_dv_pix)
+{
+    // Undo ndc2Pix: u_pix = ((u_ndc + 1.0f) * W - 1.0f) * 0.5f  => du_pix/du_ndc = 0.5f * W
+    float dL_du = dL_du_pix * 0.5f * W;
+    float dL_dv = dL_dv_pix * 0.5f * H;
+
+    float4 p_hom = transformPoint4x4(p, projmatrix);
+    float inv_w = 1.0f / (p_hom.w + 1e-7f);
+    float inv_w2 = inv_w * inv_w;
+
+    float dL_dx = dL_du * inv_w;
+    float dL_dy = dL_dv * inv_w;
+    float dL_dw = -(dL_du * p_hom.x + dL_dv * p_hom.y) * inv_w2;
+
+    float3 dL_dp;
+    dL_dp.x = projmatrix[0] * dL_dx + projmatrix[1] * dL_dy + projmatrix[3] * dL_dw;
+    dL_dp.y = projmatrix[4] * dL_dx + projmatrix[5] * dL_dy + projmatrix[7] * dL_dw;
+    dL_dp.z = projmatrix[8] * dL_dx + projmatrix[9] * dL_dy + projmatrix[11] * dL_dw;
+    return dL_dp;
+}
+
+
 // Backward pass for the conversion of scale and rotation to a
 // 3D covariance matrix for each Gaussian.
-__device__ void computeCov3D_conditional(int idx, const glm::vec3 scale, const float scale_t, float mod,
+__device__ void computeCov3D_conditionalBW(int idx, int W, int H, const float* projmatrix, const float3 mean,const glm::vec3 scale, const float scale_t, float mod,
     const glm::vec4 rot, const glm::vec4 rot_r, const float prefilter_var, const float t, const float *timestamp, const float opacity, bool& mask,
-    const float* dL_dcov3Ds, const glm::vec3* dL_dmeans, float* dL_dopacity, float* dL_dts,
+    const float* dL_dcov3Ds, const glm::vec3* dL_dmeans, const glm::vec2& dl_dFlow2D, float* dL_dopacity, float* dL_dts,
     glm::vec3* dL_dscales, float* dL_dscales_t,
     glm::vec4* dL_drots, glm::vec4* dL_drots_r)
 {
@@ -790,12 +819,48 @@ __device__ void computeCov3D_conditional(int idx, const glm::vec3 scale, const f
     dL_dt += -dL_ddeltamean_dot_cov12 / cov_t;
     dL_dts[idx] += dL_dt;
 
+
+	// 3d covariance from all the above
     glm::mat4 dL_dSigma = glm::mat4(
 		dL_dcov3D[0], 0.5f * dL_dcov3D[1], 0.5f * dL_dcov3D[2], 0.5f * dL_dcov12[0],
 		0.5f * dL_dcov3D[1], dL_dcov3D[3], 0.5f * dL_dcov3D[4], 0.5f * dL_dcov12[1],
 		0.5f * dL_dcov3D[2], 0.5f * dL_dcov3D[4], dL_dcov3D[5], 0.5f * dL_dcov12[2],
 		0.5f * dL_dcov12[0], 0.5f * dL_dcov12[1], 0.5f * dL_dcov12[2], dL_dcovt
 	);
+
+	// Flow gradient in 3d -> 3d covariance which is added to the above matrix
+
+	const float3 delta_mean = {
+		dt * cov12.x / cov_t,
+		dt * cov12.y / cov_t,
+		dt * cov12.z / cov_t
+	};
+
+	const float3 mean_now = {mean.x+delta_mean.x, mean.y+delta_mean.y, mean.z+delta_mean.z};
+
+	// forward flow = -2 * J * (cov12/cov_t) (see centreVelocity negation and *2.0f in forward.cu)
+	float3 dl_dFlow3D_t= pixelsToFlow3d(mean_now,projmatrix,W,H,-2.0f*dl_dFlow2D.x,-2.0f*dl_dFlow2D.y);
+
+
+	float inv_cov_t = 1.0f / (cov_t + 1e-6f);
+
+
+	glm::vec3 flow_dcov12 = glm::vec3(
+		0.5*dl_dFlow3D_t.x * inv_cov_t,
+		0.5*dl_dFlow3D_t.y * inv_cov_t,
+		0.5*dl_dFlow3D_t.z * inv_cov_t
+	);
+
+	float flow_dcovt = -(dl_dFlow3D_t.x*cov12[0]+dl_dFlow3D_t.y*cov12[1]+dl_dFlow3D_t.z*cov12[2])*inv_cov_t*inv_cov_t;
+
+	// add these gradients to the covariance gradient matrix
+	dL_dSigma += glm::mat4(
+		0.0f, 0.0f, 0.0f, flow_dcov12[0],
+		0.0f, 0.0f, 0.0f, flow_dcov12[1],
+		0.0f, 0.0f, 0.0f, flow_dcov12[2],
+		flow_dcov12[0], flow_dcov12[1], flow_dcov12[2],flow_dcovt
+	);
+
 	// Compute loss gradient w.r.t. matrix M
 	// dSigma_dM = 2 * M
 	glm::mat4 dL_dM = 2.0f * M * dL_dSigma;
@@ -842,12 +907,14 @@ __device__ void computeCov3D_conditional(int idx, const glm::vec3 scale, const f
     dL_drots_r[idx] = dL_drot_r;
 }
 
+
+
 // Backward pass of the preprocessing steps, except
 // for the covariance computation and inversion
 // (those are handled by a previous kernel call)
 template<int C>
-__global__ void preprocessCUDA(
-	int P, int D, int D_t, int M,
+__global__ void preprocessCUDABW(
+	int P, int D, int D_t, int M,int W,int H,
 	const float3* means,
 	const int* radii,
 	const float* shs_dc,
@@ -868,6 +935,7 @@ __global__ void preprocessCUDA(
 	const float time_duration,
 	const bool rot_4d, const int gaussian_dim, const bool force_sh_3d,
 	const float3* dL_dmean2D,
+	const float* dl_dflows,
 	glm::vec3* dL_dmeans,
 	float* dL_dcolor,
 	float* dL_dcov3D,
@@ -891,14 +959,26 @@ __global__ void preprocessCUDA(
 	float4 m_hom = transformPoint4x4(m, proj);
 	float m_w = 1.0f / (m_hom.w + 0.0000001f);
 
+	float3 d_mean2D = dL_dmean2D[idx];
+	
 	// Compute loss gradient w.r.t. 3D means due to gradients of 2D means
 	// from rendering procedure
 	glm::vec3 dL_dmean;
 	float mul1 = (proj[0] * m.x + proj[4] * m.y + proj[8] * m.z + proj[12]) * m_w * m_w;
 	float mul2 = (proj[1] * m.x + proj[5] * m.y + proj[9] * m.z + proj[13]) * m_w * m_w;
-	dL_dmean.x = (proj[0] * m_w - proj[3] * mul1) * dL_dmean2D[idx].x + (proj[1] * m_w - proj[3] * mul2) * dL_dmean2D[idx].y;
-	dL_dmean.y = (proj[4] * m_w - proj[7] * mul1) * dL_dmean2D[idx].x + (proj[5] * m_w - proj[7] * mul2) * dL_dmean2D[idx].y;
-	dL_dmean.z = (proj[8] * m_w - proj[11] * mul1) * dL_dmean2D[idx].x + (proj[9] * m_w - proj[11] * mul2) * dL_dmean2D[idx].y;
+	dL_dmean.x = (proj[0] * m_w - proj[3] * mul1) * d_mean2D.x + (proj[1] * m_w - proj[3] * mul2) * d_mean2D.y;
+	dL_dmean.y = (proj[4] * m_w - proj[7] * mul1) * d_mean2D.x + (proj[5] * m_w - proj[7] * mul2) * d_mean2D.y;
+	dL_dmean.z = (proj[8] * m_w - proj[11] * mul1) * d_mean2D.x + (proj[9] * m_w - proj[11] * mul2) * d_mean2D.y;
+
+	// flow is the derivative of the 2d mean vs time
+	// dl_dflows is the derivative of the loss vs flow in 2d
+	// here we convert this into a 3d flow gradient, i.e. loss of (derivative of 3d mean vs time)
+	// n.b. this affects the rotation (as that is what changes the mean over time)
+	// so convert that to 3d first by unprojecting it at depth of m_w (i.e. so that the flow 3d is at
+	// the same depth scale as the gaussian mean and oriented with the 3d coordinate system)
+
+	glm::vec2 dl_dFlow2D = { dl_dflows[2 * idx], dl_dflows[2 * idx + 1] };
+
 
 	// That's the second part of the mean gradient. Previous computation
 	// of cov2D and following SH conversion also affects it.
@@ -918,9 +998,9 @@ __global__ void preprocessCUDA(
 	if (scales){
 		if (rot_4d){
             bool time_mask=true;
-            computeCov3D_conditional(idx, scales[idx], scales_t[idx], scale_modifier,
+            computeCov3D_conditionalBW(idx, W,H, proj, m, scales[idx], scales_t[idx], scale_modifier,
                 rotations[idx], rotations_r[idx], prefilter_var, ts[idx], timestamp, opacities[idx], time_mask,
-                dL_dcov3D, dL_dmeans, dL_dopacity, dL_dts, dL_dscale, dL_dscale_t, dL_drot, dL_drot_r);
+                dL_dcov3D, dL_dmeans,dl_dFlow2D, dL_dopacity, dL_dts, dL_dscale, dL_dscale_t, dL_drot, dL_drot_r);
             if (!time_mask) return;
 		}else{
 			computeCov3D(idx, scales[idx], scale_modifier, rotations[idx], dL_dcov3D, dL_dscale, dL_drot);
@@ -1089,20 +1169,18 @@ renderCUDABW(
 				// many that were affected by this Gaussian.
 				atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
 			}
-
 			for (int ch = 0; ch < 2; ch++)
 			{
+				// flow of gaussian
 				const float flow = collected_flows[ch * BLOCK_SIZE + j];
-				// Update last color (to be used in the next iteration)
-				accum_flow_rec[ch] = last_alpha * last_flow[ch] + (1.f - last_alpha) * accum_flow_rec[ch];
-				last_flow[ch] = flow;
 
+				// derivative of flow w.r.t. pixel (from flow loss)				
 				const float dL_dchannelflow = dL_dflow[ch];
-				dL_dalpha += (flow - accum_flow_rec[ch]) * dL_dchannelflow;
-				// Update the gradients w.r.t. color of the Gaussian.
+				// Update the gradients w.r.t. optical flow of the Gaussian.
 				// Atomic, since this pixel is just one of potentially
 				// many that were affected by this Gaussian.
-				atomicAdd(&(dL_dflows[global_id * 2 + ch]), dchannel_dcolor * dL_dchannelflow);
+				// forward normalises flow by (1 - T_final)
+				atomicAdd(&(dL_dflows[global_id * 2 + ch]), dchannel_dcolor * dL_dchannelflow / max(1.0f - T_final, 1e-6f));
 			}
 
 			// Propagate gradients to per-Gaussian depths
@@ -1149,7 +1227,7 @@ renderCUDABW(
 }
 
 void BACKWARD::preprocess(
-	int P, int D, int D_t, int M,
+	int P, int D, int D_t, int M,int W, int H,
 	const float3* means3D,
 	const int* radii,
 	const float* shs_dc,
@@ -1175,6 +1253,7 @@ void BACKWARD::preprocess(
 	const bool rot_4d, const int gaussian_dim, const bool force_sh_3d,
 	const float3* dL_dmean2D,
 	const float* dL_dconic,
+	const float* dl_dflows,
 	glm::vec3* dL_dmean3D,
 	float* dL_dcolor,
 	float* dL_dcov3D,
@@ -1209,8 +1288,9 @@ void BACKWARD::preprocess(
 	// Propagate gradients for remaining steps: finish 3D mean gradients,
 	// propagate color gradients to SH (if desireD), propagate 3D covariance
 	// matrix gradients to scale and rotation.
-	preprocessCUDA<NUM_CHANNELS> << < (P + 255) / 256, 256 >> > (
-		P, D, D_t, M,
+	// propogage flow gradients to rotation gradients in here
+	preprocessCUDABW<NUM_CHANNELS> << < (P + 255) / 256, 256 >> > (
+		P, D, D_t, M, W, H,
 		(float3*)means3D,
 		radii,
 		shs_dc,
@@ -1231,6 +1311,7 @@ void BACKWARD::preprocess(
 		time_duration,
 		rot_4d, gaussian_dim, force_sh_3d,
 		(float3*)dL_dmean2D,
+		dl_dflows,
 		(glm::vec3*)dL_dmean3D,
 		dL_dcolor,
 		dL_dcov3D,

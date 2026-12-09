@@ -40,7 +40,7 @@ namespace CudaRasterizer
 			const float* shs_dc,
 			const float* shs_ac,
 			const float* colors_precomp,
-			const float* flows_precomp,
+			float* out_2d_flows,
 			const float* opacities,
 			const float* ts,
 			const float* scales,

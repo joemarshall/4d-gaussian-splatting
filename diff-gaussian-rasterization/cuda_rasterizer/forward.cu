@@ -205,11 +205,34 @@ __device__ glm::vec3 computeColorFromSH_4D(int idx, int deg, int deg_t, int max_
 	// return glm::max(glm::min(result,5.0f), 0.0f);
 }
 
+__device__ float2 flowToPixels(
+	const float2 &basePixelPos,
+    const float3& p,
+	const float inv_dt,
+    const float* __restrict__ projmatrix,
+    int W, int H)
+{
+    float4 p_hom = transformPoint4x4(p, projmatrix);
+    float inv_w = 1.0f / (p_hom.w + 1e-7f);
+    float u_ndc = p_hom.x * inv_w;
+    float v_ndc = p_hom.y * inv_w;
+
+    float2 pix;
+    pix.x = ndc2Pix(u_ndc, W) ;
+    pix.y = ndc2Pix(v_ndc, H) ;
+	pix.x -= basePixelPos.x;
+	pix.y -= basePixelPos.y;
+	pix.x*= inv_dt;
+	pix.y*= inv_dt;
+    return pix;
+}
+
 // Perform initial steps for each Gaussian prior to rasterization.
 template<int C>
 __global__ void preprocessCUDA(int P, int D, int D_t, int M,
 	const float* orig_points,
 	float* out_means3D,
+	float* out_2d_flows,
 	const float* ts,
 	const glm::vec3* scales,
 	const float* scales_t,
@@ -258,6 +281,7 @@ __global__ void preprocessCUDA(int P, int D, int D_t, int M,
 
 	// Transform point by projecting
 	float3 p_orig = { orig_points[3 * idx], orig_points[3 * idx + 1], orig_points[3 * idx + 2] };
+	float3 centreVelocity(0.0f, 0.0f, 0.0f);
 
 	// If 3D covariance matrix is precomputed, use it, otherwise compute
 	// from scaling and rotation parameters.
@@ -271,12 +295,13 @@ __global__ void preprocessCUDA(int P, int D, int D_t, int M,
 		bool time_mask=true;
 		computeCov3D_conditional(scales[idx], scales_t[idx], scale_modifier,
 			rotations[idx], rotations_r[idx], cov3Ds + idx * 6, p_orig, ts[idx], timestamp, idx, time_mask, opacity,
-			prefilter_var);
+			prefilter_var,centreVelocity);
 		if (!time_mask) return;
 		cov3D = cov3Ds + idx * 6;
 		out_means3D[idx*3+0]=p_orig.x;
 		out_means3D[idx*3+1]=p_orig.y;
 		out_means3D[idx*3+2]=p_orig.z;
+
 	}
 	else
 	{
@@ -299,10 +324,13 @@ __global__ void preprocessCUDA(int P, int D, int D_t, int M,
 	if (!in_frustum(p_orig, viewmatrix, projmatrix, prefiltered, p_view))
 		return;
 
+
+
 	// Transform point by projecting
 	float4 p_hom = transformPoint4x4(p_orig, projmatrix);
 	float p_w = 1.0f / (p_hom.w + 0.0000001f);
 	float3 p_proj = { p_hom.x * p_w, p_hom.y * p_w, p_hom.z * p_w };
+
 
 	// Compute 2D screen-space covariance matrix
 	float3 cov = computeCov2D(p_orig, focal_x, focal_y, tan_fovx, tan_fovy, cov3D, viewmatrix);
@@ -326,6 +354,16 @@ __global__ void preprocessCUDA(int P, int D, int D_t, int M,
 	float4 con_o = { conic.x, conic.y, conic.z, opacity };
 
 	const float mult = 0.5f;
+
+	const float flow_scale = 0.01f;
+	const float inv_flow_scale = 100.0f;
+
+	float3 offset_centre = { p_orig.x + centreVelocity.x*flow_scale, p_orig.y + centreVelocity.y*flow_scale, p_orig.z + centreVelocity.z*flow_scale };
+
+	float2 velocity_2d = flowToPixels(point_image,offset_centre,inv_flow_scale, projmatrix, W, H);
+	// centre velocity is in 0--1 space vs ndc in -1 -- 1 space so multiply by 2
+	out_2d_flows[idx*2+0]=velocity_2d.x*2.0f;
+	out_2d_flows[idx*2+1]=velocity_2d.y*2.0f;
 
 	#if FASTGS_CULLING
 		uint32_t tiles_count = duplicateToTilesTouched(point_image, con_o, grid, mult, 0, 0, 0, nullptr, nullptr);
@@ -418,7 +456,9 @@ renderCUDA(
 	uint32_t contributor = 0;
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
+	// flow uses sum of weights - (and zero otherwise) - so we don't lose flow due to alpha
 	float Flow[2] = { 0 };
+	float FlowWeight = {0};
 	float D = { 0 };
 
 
@@ -474,8 +514,11 @@ renderCUDA(
 			// Eq. (3) from 3D Gaussian splatting paper.
 			for (int ch = 0; ch < CHANNELS; ch++)
 				C[ch] += features[collected_id[j] * CHANNELS + ch] * alpha * T;
-			for (int ch = 0; ch < 2; ch++)
+
+			for (int ch = 0; ch < 2; ch++){
 				Flow[ch] += flows[collected_id[j] * 2 + ch] * alpha * T;
+			}
+			FlowWeight += alpha * T;
 			D += depths[collected_id[j]] * alpha * T;
 
 			T = test_T;
@@ -501,8 +544,9 @@ renderCUDA(
 		n_contrib[pix_id] = last_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++)
 			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
-		for (int ch = 0; ch < 2; ch++)
-			out_flow[ch * H * W + pix_id] = Flow[ch];
+		for (int ch = 0; ch < 2; ch++){
+			out_flow[ch * H * W + pix_id] = T==1.0 ? 0 : Flow[ch] / (1.0-T);
+		}
 		out_depth[pix_id] = D;
 	}
 }
@@ -514,7 +558,7 @@ void FORWARD::render(
 	int W, int H,
 	const float2* means2D,
 	const float* colors,
-	const float* flows,
+	float* out_2d_flows,
 	const int* metric_map,
 	const float* depths,
 	const float4* conic_opacity,
@@ -533,7 +577,7 @@ void FORWARD::render(
 		W, H,
 		means2D,
 		colors,
-		flows,
+		out_2d_flows,
 		metric_map,
 		depths,
 		conic_opacity,
@@ -549,6 +593,7 @@ void FORWARD::render(
 void FORWARD::preprocess(int P, int D, int D_t, int M,
 	const float* means3D,
 	float* out_means3D,
+	float* out_2d_flows,
 	const float* ts,
 	const glm::vec3* scales,
 	const float* scales_t,
@@ -585,6 +630,7 @@ void FORWARD::preprocess(int P, int D, int D_t, int M,
 		P, D, D_t, M,
 		means3D,
 		out_means3D,
+		out_2d_flows,
 		ts,
 		scales,
 		scales_t,

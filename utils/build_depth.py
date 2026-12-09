@@ -725,6 +725,44 @@ def calculate_flows(output_path: Path, ignore_existing: bool = False):
             loaded_images.append((img_id,img_tensor.pin_memory()))
         return img_names, loaded_images
 
+    def process_flow_task(images):
+        count = torch.tensor(0.0)
+        flow_total = None
+
+        if images[1] is None or (images[0] is None and images[2] is None):
+            return None,None
+        
+        if images[0] is not None:
+            count= count+1.0
+            inputs = torch.cat([images[1][1].unsqueeze(0),images[0][1].unsqueeze(0)],dim=0)
+            with torch.no_grad():
+                with torch.autocast(device_type="cuda"):
+                    predictions = model({"images":inputs.unsqueeze(0)})
+                    flow = predictions['flows']
+                    flow_total=-flow
+
+        if images[2] is not None:
+            count = count+1.0
+            inputs = torch.cat([images[1][1].unsqueeze(0),images[2][1].unsqueeze(0)],dim=0)
+            with torch.no_grad():
+                with torch.autocast(device_type="cuda"):
+                    predictions = model({"images":inputs.unsqueeze(0)})
+                    flow = predictions['flows']
+                    flow_total=flow if flow_total is None else flow_total+flow
+        return flow_total / count,images[1][0]
+
+
+
+
+
+            
+
+        inputs = torch.cat()
+        with torch.no_grad():
+                with torch.autocast(device_type="cuda"):
+                    predictions = model({"images":inputs.unsqueeze(0)})
+
+
     def save_flow_task(flow_tensor, img_names):
         #print(">", end="", flush=True)
         for i, x in enumerate(img_names):
@@ -741,7 +779,9 @@ def calculate_flows(output_path: Path, ignore_existing: bool = False):
         load_pos = 0
         save_pos = 0
         last_cam = None
-        last_image_tensor = None
+
+        loaded_image_queue = [None,None,None]
+
         waiting_load_futures = 0
         finished_pos = len(ids_sorted_by_camera_and_frame)
         while load_pos < len(batch_groups) or len(load_futures)+len(process_futures)+len(save_futures)>0:
@@ -751,42 +791,51 @@ def calculate_flows(output_path: Path, ignore_existing: bool = False):
                         load_pool.submit(load_frame_images_for_flow, batch)
                 )
                 load_pos+=1
+            last_batch = load_pos == len(batch_groups)
             if len(load_futures)>0 and load_futures[0].done():
                 f = load_futures[0]
                 load_futures.remove(f)
-                # now process this set of images
+                # now process this images
                 save_values = []
                 save_names = []
                 image_names, frame_data = f.result()
+
+                # calculate per-pixel target flow for each frame by:
+                # 1) Get flow from prev->this frame
+                # 2) Get flow from this->next frame
+                # 3) Average the two (except for first and last frames)                 
+
                 for (img_name, ((frame_id,cam_id),img_tensor)) in zip(image_names,frame_data):
                     if last_cam != cam_id:
+                        loaded_image_queue=loaded_image_queue[1:]
+                        loaded_image_queue.append(None) 
+                        flows,img_name_out = process_flow_task(loaded_image_queue)
+                        if flows is not None:
+                            save_values.append(flows)
+                            save_names.append(img_name_out)
                         print("Next cam")
-                        last_image_tensor=None
-                    if last_image_tensor is not None:
-                        # calculate flow between this and previous
-                        img_tensor = img_tensor.to("cuda")
-                        inputs = torch.cat([img_tensor.unsqueeze(0),last_image_tensor.unsqueeze(0)],dim=0)
-                        with torch.no_grad():
-                            with torch.autocast(device_type="cuda"):
-                                predictions = model({"images":inputs.unsqueeze(0)})
-                        last_image_tensor = img_tensor
-                        # The output is a dict with possibly several keys,
-                        # but it should always store the optical flow prediction in a key called 'flows'.
-                        flows = predictions['flows']
-                        save_values.append(flows.to('cpu'))
-                        save_names.append(img_name)
-                        print("Calc flow:",frame_id,cam_id)
-                    else:
-                        last_image_tensor = img_tensor.to('cuda')
+
+                    loaded_image_queue=loaded_image_queue[1:]
+                    loaded_image_queue.append((img_name,img_tensor.to(device="cuda")))
+                    flows,img_name_out = process_flow_task(loaded_image_queue)
+                    if flows is not None:
+                        save_values.append(flows)
+                        save_names.append(img_name_out)
                     last_cam = cam_id
-                print("SAVING:",save_names)
+                if last_batch:
+                    # output final image
+                    loaded_image_queue=loaded_image_queue[1:]
+                    loaded_image_queue.append(None) 
+                    flows,img_name_out = process_flow_task(loaded_image_queue)
+                    if flows is not None:
+                        save_values.append(flows)
+                        save_names.append(img_name_out)
                 save_futures.append(save_pool.submit(save_flow_task,save_values,save_names))
 
             save_ready = [future for future in save_futures if future.done()]
             for f in save_ready:
                 save_futures.remove(f)
                 result = f.result()
-                print("Done save:", result)
                 pbar.update(len(result))
             if len(load_futures + save_futures + process_futures)>0:
                 wait(
@@ -956,7 +1005,8 @@ def get_min_depth_maps(output_path):
     import matplotlib.pyplot as plt
 
     fig, axs = plt.subplots(3, 3)
-    for viewpoint_image, viewpoint_cam, depth in dataset:
+    for sample in dataset:
+        viewpoint_image, viewpoint_cam, depth = sample.img, sample.cam, sample.depth
         pose_id = viewpoint_cam.camera_pose_id
         if pose_id not in depth_maximums:
             depth_maximums[pose_id] = depth.clone()
@@ -974,7 +1024,7 @@ def get_min_depth_maps(output_path):
 if __name__ == "__main__":
     #    make_onnx_depth_model("depth-anything/DA3-SMALL", Path("output/depth_model.onnx"))
 
-    output_path = Path("output/9moving")
+    output_path = Path("output/esper_ball")
     calculate_flows(output_path, ignore_existing=True)
 #    calculate_depths(output_path, ignore_existing=True)
 

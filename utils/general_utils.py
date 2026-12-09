@@ -110,7 +110,7 @@ def build_scaling_rotation(s, r):
     L = L @ R
     return L
 
-def build_rotation_4d(l, r):
+def build_rotation_4d(l, r):    
     l_norm = torch.norm(l, dim=-1, keepdim=True)
     r_norm = torch.norm(r, dim=-1, keepdim=True)
 
@@ -130,6 +130,9 @@ def build_rotation_4d(l, r):
                        -s,-r, q, p]).view(4,4,-1).permute(2,0,1)
     A = M_l @ M_r
     A = A.flip(1,2)
+
+#    print("\nL",M_l.detach().cpu().numpy(),"\nR\n",M_r.detach().cpu().numpy(),"\nA\n",A.detach().cpu().numpy())
+
     return A
 
 def build_scaling_rotation_4d(s, l, r):

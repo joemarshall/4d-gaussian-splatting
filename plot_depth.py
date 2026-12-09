@@ -56,7 +56,8 @@ for batch in sampler:
 
     for i,id in enumerate(batch):
         print(id)
-        image, cam, depth = dataset[id][:3]
+        sample = dataset[id]
+        image, cam, depth = sample.img, sample.cam, sample.depth
         if depth is None:
             continue
         print(

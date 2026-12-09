@@ -44,7 +44,7 @@ namespace BACKWARD
 		float* dL_dflows);
 
 	void preprocess(
-		int P, int D, int D_t, int M,
+		int P, int D, int D_t, int M,int W, int H,
 		const float3* means,
 		const int* radii,
 		const float* shs_dc,
@@ -70,6 +70,7 @@ namespace BACKWARD
 		const bool rot_4d, const int gaussian_dim, const bool force_sh_3d,
 		const float3* dL_dmean2D,
 		const float* dL_dconics,
+		const float* dl_dflows,
 		glm::vec3* dL_dmeans,
 		float* dL_dcolor,
 		float* dL_dcov3D,

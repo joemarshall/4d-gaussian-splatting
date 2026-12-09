@@ -75,9 +75,10 @@ __global__ void preprocessCUDA(int P,
 	else if (rot_4d) // gaussian_dim == 4 && rot_4d
 	{
 		bool time_mask=true;
+		float3 centreVelocity;
 		computeCov3D_conditional(scales[idx], scales_t[idx], scale_modifier,
 			rotations[idx], rotations_r[idx], cov3Ds + idx * 6, p_orig, ts[idx], timestamp, idx, time_mask, opacity,
-			prefilter_var);
+			prefilter_var,centreVelocity);
 		if (!time_mask) return;
 		cov3D = cov3Ds + idx * 6;
 		// out_means3D[idx*3+0]=p_orig.x;

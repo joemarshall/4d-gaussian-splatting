@@ -36,10 +36,10 @@ def remove_floaters(model_path, iteration, views, gaussians, pipeline, backgroun
                 # fast finish for testing
                 break
             rendering = render(
-                view[1].cuda(), gaussians, pipeline, background, compute_contrib=True
+                view.cam.cuda(), gaussians, pipeline, background, compute_contrib=True
             )
-            print(view[0][0:3, :, :],rendering["render"])
-            error_map = (rendering["render"] - view[0][0:3, :, :].cuda()) ** 2
+            print(view.img[0:3, :, :],rendering["render"])
+            error_map = (rendering["render"] - view.img[0:3, :, :].cuda()) ** 2
             print(error_map.shape)
             error_map = error_map.mean(dim=0)
             contrib_map = rendering["gauss_contrib"]

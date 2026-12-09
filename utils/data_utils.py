@@ -1,3 +1,4 @@
+from collections import namedtuple
 from genericpath import exists
 import os
 import torch
@@ -19,6 +20,8 @@ from pywuffs.aux import (
     ImageDecoderConfig,
     ImageDecoderFlags
 )
+
+CameraDatasetItem = namedtuple("CameraDatasetItem", ("img", "cam", "depth", "flow"))
 
 
 class FastPNGToTorch:
@@ -71,7 +74,7 @@ class ImageCache:
 
         flow_path = Path(path).with_suffix(".flow")
         if os.path.exists(flow_path):
-            r_flow = torch.load(flow_path)
+            r_flow = torch.load(flow_path,map_location=output_device)
 
         if output_device!="cpu":
             r_img = r_img.to(device=output_device,non_blocking=True)
@@ -415,7 +418,9 @@ class CameraDataset(Dataset):
             )
             if cached_image is not None:
                 #                print("Using cached image:", viewpoint_cam.image_path)
-                return cached_image, viewpoint_cam.cuda(), cached_depth, cached_flow
+                return CameraDatasetItem(
+                    cached_image, viewpoint_cam.cuda(), cached_depth, cached_flow
+                )
             else:
                 raise RuntimeError(
                     "ImageCache get_image_for_file returned None for image: {}".format(
@@ -424,7 +429,7 @@ class CameraDataset(Dataset):
                 )
 
         if self.names_only:
-            return None, viewpoint_cam, None, None
+            return CameraDatasetItem(None, viewpoint_cam, None, None)
 
     def __len__(self):
         return len(self.viewpoint_stack)

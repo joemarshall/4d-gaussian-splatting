@@ -322,7 +322,7 @@ int CudaRasterizer::Rasterizer::forward(
 	const float *shs_dc,
 	const float *shs_ac,
 	const float *colors_precomp,
-	const float *flows_precomp,
+	float *out_2d_flows,
 	const float *opacities,
 	const float *ts,
 	const float *scales,
@@ -379,6 +379,7 @@ int CudaRasterizer::Rasterizer::forward(
 				   P, D, D_t, M,
 				   means3D,
 				   out_means3D,
+				   out_2d_flows,
 				   ts,
 				   (glm::vec3 *)scales,
 				   scales_t,
@@ -471,7 +472,7 @@ int CudaRasterizer::Rasterizer::forward(
 
 	// Let each tile blend its range of Gaussians independently in parallel
 	const float *feature_ptr = colors_precomp != nullptr ? colors_precomp : geomState.rgb;
-	const float *flow_ptr = flows_precomp;
+	float *flow_ptr = out_2d_flows;
 	CHECK_CUDA(FORWARD::render(
 				   tile_grid, block,
 				   imgState.ranges,
@@ -755,7 +756,7 @@ void CudaRasterizer::Rasterizer::backward(
 	// given to us or a scales/rot pair? If precomputed, pass that. If not,
 	// use the one we computed ourselves.
 	const float *cov3D_ptr = (cov3D_precomp != nullptr) ? cov3D_precomp : geomState.cov3D;
-	CHECK_CUDA(BACKWARD::preprocess(P, D, D_t, M,
+	CHECK_CUDA(BACKWARD::preprocess(P, D, D_t, M, width,height,
 									(float3 *)out_means3D,
 									radii,
 									shs_dc,
@@ -781,6 +782,7 @@ void CudaRasterizer::Rasterizer::backward(
 									rot_4d, gaussian_dim, force_sh_3d,
 									(float3 *)dL_dmean2D,
 									dL_dconic,
+									dL_dflows,
 									(glm::vec3 *)dL_dmean3D,
 									dL_dcolor,
 									dL_dcov3D,

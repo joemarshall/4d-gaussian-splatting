@@ -143,6 +143,29 @@ __forceinline__ __device__ float sigmoid(float x)
 	return 1.0f / (1.0f + expf(-x));
 }
 
+
+/*__forceinline__ __device__ bool in_frustum(int idx,
+	const float* orig_points,
+	const float* viewmatrix,
+	const float* projmatrix,
+	bool prefiltered,
+	float3& p_view, // reference
+	const float padding = 0.01f, // padding in ndc space // TODO: add api for changing this
+	const float xy_padding = 0.5f // padding in ndc space // TODO: add api for changing this
+	)
+{
+	float3 p_orig = { orig_points[3 * idx], orig_points[3 * idx + 1], orig_points[3 * idx + 2] };
+	p_view = transformPoint4x3(p_orig, viewmatrix); // write this outside
+	if (prefiltered) return true;
+
+	// Bring points to screen space
+	float4 p_hom = transformPoint4x4(p_orig, projmatrix);
+	float p_w = 1.0f / (p_hom.w + 0.0000001f);
+	float3 p_proj = { p_hom.x * p_w, p_hom.y * p_w, p_hom.z * p_w };
+
+	return (p_proj.z > -1 - padding) && (p_proj.z < 1 + padding) && (p_proj.x > -1 - xy_padding) && (p_proj.x < 1. + xy_padding) && (p_proj.y > -1 - xy_padding) && (p_proj.y < 1. + xy_padding);
+}*/
+
 __forceinline__ __device__ bool in_frustum(
 	float3 p_orig,
 	const float* viewmatrix,
@@ -471,7 +494,7 @@ __device__ inline void computeCov3D(const glm::vec3 scale, float mod, const glm:
 
 __device__ inline void computeCov3D_conditional(const glm::vec3 scale, const float scale_t, float mod,
 		const glm::vec4 rot, const glm::vec4 rot_r, float* cov3D, float3& p_orig,
-		float t, const float *timestamp, int idx, bool& mask, float& opacity, const float prefilter_var)
+		float t, const float *timestamp, int idx, bool& mask, float& opacity, const float prefilter_var,float3& centreVelocity)
 {
 	// Create scaling matrix
 	float dt=(*timestamp)-t;
@@ -524,7 +547,7 @@ __device__ inline void computeCov3D_conditional(const glm::vec3 scale, const flo
 	glm::mat4 Sigma = glm::transpose(M) * M;
 	float cov_t = Sigma[3][3];
 	float marginal_t = __expf(-0.5*dt*dt/((prefilter_var > 0.0) ? (prefilter_var + cov_t) : cov_t));
-	opacity*=marginal_t;;
+	opacity*=marginal_t;
 	mask = opacity > 0.05;
 	if (!mask) return;
 	glm::mat3 cov11 = glm::mat3(Sigma);
@@ -538,10 +561,18 @@ __device__ inline void computeCov3D_conditional(const glm::vec3 scale, const flo
 	cov3D[3] = cov3D_condition[1][1];
 	cov3D[4] = cov3D_condition[1][2];
 	cov3D[5] = cov3D_condition[2][2];
-    glm::vec3 delta_mean = cov12 / cov_t * dt;
+    glm::vec3 delta_mean = cov12 / cov_t;
+	// for some reason dt is negative above, so
+	// negate delta mean also
+	centreVelocity.x = -delta_mean.x; 
+	centreVelocity.y = -delta_mean.y;
+	centreVelocity.z = -delta_mean.z;
+
+	delta_mean = delta_mean * dt;
 	p_orig.x+=delta_mean.x;
 	p_orig.y+=delta_mean.y;
 	p_orig.z+=delta_mean.z;
+
 }
 
 

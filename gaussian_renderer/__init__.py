@@ -132,7 +132,8 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     else:
         colors_precomp = override_color
     
-    # Get the 2D flow
+    # Get the 2D flow for each gaussian centre
+    # used for optical flow loss
     flow_2d = torch.zeros_like(pc.get_xyz[:,:2])
     
     # Prefilter
@@ -183,7 +184,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
         rotations = rotations,
         rotations_r = rotations_r,
         cov3D_precomp = cov3D_precomp,
-        prefilter_var = prefilter_var)
+        prefilter_var = prefilter_var)[0:7]
 
 
 
@@ -218,6 +219,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
             "alpha": alpha,
             "flow": flow,
             "metric_counts": metric_count,
+            "alpha": alpha,
             }
 
 def calculate_gaussian_contribution(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, error_map: torch.Tensor = None):

@@ -26,7 +26,7 @@ class Scene:
 
     gaussians : GaussianModel
 
-    def __init__(self, args : ModelParams, gaussians : GaussianModel, load_iteration=None, shuffle=True, resolution_scales=[1.0], num_pts=100_000, num_pts_ratio=1.0, time_duration=None):
+    def __init__(self, args : ModelParams, gaussians : GaussianModel, load_iteration=None, shuffle=True, resolution_scales=[1.0], num_pts=100_000, num_pts_ratio=1.0, time_duration=None,clip_duration=None):
         """b
         :param path: Path to colmap scene main folder.
         """
@@ -55,6 +55,10 @@ class Scene:
 
         if args.add_duplicate_input_video>0:
             scene_info= scene_info.with_copied_cameras(args.add_duplicate_input_video)
+
+        if clip_duration is not None and clip_duration > 0.0:
+            scene_info = scene_info.clip_to_duration(clip_duration)
+
 
         print("Loaded {} training cameras and {} test cameras".format(len(scene_info.train_cameras), len(scene_info.test_cameras)))
 

@@ -68,7 +68,10 @@ class LFFDensifier(DensifierBase):
         cameras_no_images = scene.getTrainCameras()
         cameras_no_images.set_names_only(True)
         ts_zero = cameras_no_images.get_timestamps()[0]
-        cameras = [cameras_no_images[c][1] for c in cameras_no_images.get_indices_for_timestamp(ts_zero)]
+        cameras = [
+            cameras_no_images[c].cam
+            for c in cameras_no_images.get_indices_for_timestamp(ts_zero)
+        ]
 
         if options["densify"]==False:
             return

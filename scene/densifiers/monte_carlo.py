@@ -68,7 +68,7 @@ class MonteCarloPruner(DensifierBase):
                 found_frame = torch.zeros(num_points,dtype=torch.int32,device=tensor_device)
                 indices = all_views.get_indices_for_timestamp(t)
                 for i in indices:
-                    cam = all_views[i][1].cuda()
+                    cam = all_views[i].cam.cuda()
                     error_map = torch.zeros((cam.image_height*cam.image_width),device=tensor_device)
                     outputs = calculate_gaussian_contribution(cam, gaussians, pipe, bg, error_map = error_map)
                     contributions = outputs["visual_contribution"]
@@ -117,6 +117,5 @@ class MonteCarloPruner(DensifierBase):
 
 
                          
-
 
 

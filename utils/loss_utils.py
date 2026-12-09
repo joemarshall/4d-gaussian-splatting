@@ -101,6 +101,7 @@ def combine_losses(
     render_package,
     gt_image,
     gt_depth,
+    gt_flow,
     gaussians,
     args,
     *,
@@ -121,6 +122,7 @@ def combine_losses(
                 render_package,
                 gt_image,
                 gt_depth,
+                gt_flow,
                 gaussians,
                 args,
                 iterations,
@@ -137,13 +139,13 @@ def combine_losses(
 
 
 def loss_ssim(
-    render_package, gt_image, gt_depth, gaussians, args, iterations, max_iterations
+    render_package, gt_image, gt_depth, gt_flow, gaussians, args, iterations, max_iterations
 ):
     return 1.0 - ssim(render_package["render"], gt_image)
 
 
 def loss_bistable_opacity(
-    render_package, gt_image, gt_depth, gaussians, args, iterations, max_iterations
+    render_package, gt_image, gt_depth, gt_flow, gaussians, args, iterations, max_iterations
 ):
     if gaussians.get_xyz.shape[0] < 50000:
         return None
@@ -151,7 +153,7 @@ def loss_bistable_opacity(
 
 
 def loss_l1(
-    render_package, gt_image, gt_depth, gaussians, args, iterations, max_iterations
+    render_package, gt_image, gt_depth, gt_flow, gaussians, args, iterations, max_iterations
 ):
     return l1_loss(render_package["render"], gt_image)
 
@@ -196,13 +198,13 @@ def _depth_internal_loss(depth_out,gt_depth):
     depth_out_scaled = depth_out_scaled - depth_out_scaled.min()
     depth_out_scaled = depth_out_scaled / (depth_out_scaled.max() + 1e-8)
 
-    return l1_loss(gt_depth, depth_out_scaled)
+    return l1_loss(depth_out_scaled,gt_depth)
 
 def _depth_internal_no_op(render_depth,gt_depth):
    return torch.tensor(0.0, device=gt_depth.device, dtype=gt_depth.dtype)
 
 def loss_depth(
-    render_package, gt_image, gt_depth, gaussians, args, iterations, max_iterations
+    render_package, gt_image, gt_depth, gt_flow, gaussians, args, iterations, max_iterations
 ):
     if iterations < max_iterations*5/6:
         return _depth_internal_loss(render_package['depth'].squeeze(), gt_depth)
@@ -247,3 +249,16 @@ def loss_depth(
 
     # #    print("Depth loss:", depth_out.shape,torch.max(depth_out).item(),torch.min(depth_out).item(), gt_depth.shape,torch.max(gt_depth).item(),torch.min(gt_depth[gt_depth_mask]).item())
     # return diff.mean()
+
+def loss_optical_flow(
+    render_package, gt_image, gt_depth, gt_flow, gaussians, args, iterations, max_iterations
+):
+    
+    flow_out_scaled = build_depth.transform_tensor_to_depth_size(render_package["flow"])
+    flow_out_scaled = flow_out_scaled * (1.0/30.0)
+    # just optimize to zero flow i.e. stopped
+    return torch.abs(flow_out_scaled).mean()
+    # # print(f"Mean flows: {flow_out_scaled.mean().item()} {gt_flow.mean().item()}")
+    # # print(f"Max flows: {flow_out_scaled.max().item()} {gt_flow.max().item()}")
+    # # print(f"Min flows: {flow_out_scaled.min().item()} {gt_flow.min().item()}")
+    # return l1_loss(flow_out_scaled,gt_flow)
