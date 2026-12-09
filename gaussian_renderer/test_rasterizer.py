@@ -509,7 +509,6 @@ def test_2d_flow_training():
     print("Final pos2:",rasterizer_out["out_means3D"][0],"Flow:",rasterizer_out["per_gaussian_flows"][0])
     # this should have rotated to output the target flow 
     renderer_tester.dump_state()
-    assert(False)
     assert(torch.allclose(rasterizer_out["per_gaussian_flows"], torch.tensor([[4.0,0.0]],device="cuda"), atol=1e-1))
 
 
