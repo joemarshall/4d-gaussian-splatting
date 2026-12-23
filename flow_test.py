@@ -5,14 +5,17 @@ from ptlflow.utils.io_adapter import IOAdapter
 
 # Get an optical flow model. As an example, we will use RAFT Small
 # with the weights pretrained on the FlyingThings3D dataset
-model = ptlflow.get_model('memflow', ckpt_path='things')
+
+
+
+model = ptlflow.get_model('liteflownet2', ckpt_path='sintel')
 model.eval()
 model.to(device="cuda")
 
 # Load the images
 images = [
-    cv.imread('output/esper_ball/images/cam10_00001.png'),
-    cv.imread('output/esper_ball/images/cam10_00002.png')
+    cv.imread('output/esper_ball/images/cam10_00563.png'),
+    cv.imread('output/esper_ball/images/cam10_00564.png')
 ]
 
 # A helper to manage inputs and outputs of the model

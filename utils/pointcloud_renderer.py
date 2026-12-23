@@ -46,7 +46,7 @@ from pytorch3d.renderer import (
 from pytorch3d.structures import Pointclouds
 
 from scene.cameras import Camera as _GaussianViewerCamera
-
+from .build_depth import transform_tensor_to_depth_size
 
 def _normalize(v: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
     return v / (torch.linalg.norm(v) + eps)
@@ -220,6 +220,10 @@ class PyTorch3DPointCloudRenderer:
         self.point_radius = point_radius
         self.points_per_pixel = points_per_pixel
 
+    def get_info_text(self, info_x: float, info_y: float, fb_w: int, fb_h: int) -> str:
+        return ""
+
+
     def render(
         self,
         fb_w: int,
@@ -229,6 +233,7 @@ class PyTorch3DPointCloudRenderer:
         fov_x: float,
         fov_y: float,
         current_time: torch.Tensor,
+        show_flow: bool = False,
     ) -> Tuple[np.ndarray, int, int]:
         point_cloud = self.store.build_visible_point_cloud(current_time)
         if point_cloud is None:
@@ -270,6 +275,7 @@ class GaussianSplatRenderer:
         render_width: int | None = None,
         render_height: int | None = None,
     ) -> None:
+        self.saved_flows = None
         from gaussian_renderer import render as gaussian_render
 
         self.gaussians = gaussians
@@ -302,6 +308,33 @@ class GaussianSplatRenderer:
             int(render_height) if render_height is not None else None
         )
 
+    def get_info_text(self, info_x: float, info_y: float, fb_w: int, fb_h: int) -> str:
+        if fb_w <= 0 or fb_h <= 0:
+            return f"Info: x={info_x:.1f}, y={info_y:.1f}"
+        target_w = (
+            self.fixed_render_width
+            if self.fixed_render_width is not None
+            else int(fb_w)
+        )
+        target_h = (
+            self.fixed_render_height
+            if self.fixed_render_height is not None
+            else int(fb_h)
+        )
+
+        info_x /= fb_w
+        info_y /= fb_h
+        info_x = info_x * target_w
+        info_y = info_y * target_h
+
+        if self.saved_flows is not None:
+            if int(info_x)>0 and int(info_x)< self.saved_flows.shape[-1] and int(info_y)>0 and int(info_y)<self.saved_flows.shape[-2]:
+                flow = self.saved_flows[ :, int(info_y), int(info_x)]
+                return f"Info: x={info_x:.1f}, y={info_y:.1f}, flow=({flow[0].item():.3f},{flow[1].item():.3f})"
+
+        return f"Info: x={info_x:.1f}, y={info_y:.1f}" 
+
+
     def render(
         self,
         fb_w: int,
@@ -311,6 +344,7 @@ class GaussianSplatRenderer:
         fov_x: float,
         fov_y: float,
         current_time: torch.Tensor,
+        show_flow: bool = False
     ) -> Tuple[np.ndarray, int, int]:
         if getattr(self.pipe, "env_map_res", False):
             raise ValueError(
@@ -342,6 +376,7 @@ class GaussianSplatRenderer:
             uid = -1
         )
 
+
         camera= camera.cuda()
 
         with torch.no_grad():
@@ -352,7 +387,35 @@ class GaussianSplatRenderer:
                 self.bg_color,
                 self.tensor_gradient_2d_buffer,
             )
-        image = render_output["render"]
+        if show_flow:
+            flow = render_output["flow"]
+            flow = flow *1.0/30.0
+            self.saved_flows = flow.clone().detach()
+            print("Flow min/max:",torch.min(flow).item(),torch.max(flow).item())
+
+            # flow colour = black = zero flow
+            # red = positive y flow
+            # green = negative y flow
+
+
+
+
+            r = torch.abs(flow[1])
+            g = torch.abs(flow[1])
+            r[flow[1]<0] = 0
+            g[flow[1]>0] = 0
+
+
+            flow = torch.abs(flow)
+
+            flow = flow*(1.0/20.0)
+            image = render_output["render"]
+#            image[0:2, :, :] = flow[0:2, :, :]
+
+            image[0, :, :] = r
+            image[1, :, :] = g
+        else:
+            image = render_output["render"]
         if image.ndim != 3:
             raise ValueError(
                 "gaussian_renderer.render output['render'] must have shape [C, H, W]."
@@ -397,6 +460,7 @@ def _show_glfw_with_renderer(
     at = look_at.to(device=device, dtype=dtype).view(3).clone()
     base_world_up = _normalize(up.to(device=device, dtype=dtype).view(3).clone())
     current_time = torch.tensor(0.0, device=device, dtype=dtype)
+    info_pos=( 0.0,0.0)
 
     if float(torch.linalg.norm(at - cam_pos).detach().cpu().item()) < 1e-8:
         raise ValueError("camera_position and look_at cannot be the same.")
@@ -494,6 +558,7 @@ def _show_glfw_with_renderer(
             cam_rot_c2w = _build_c2w_rotation(cam_rot_c2w[:, 2], cam_rot_c2w[:, 1])
 
     def _update_window_title() -> None:
+        nonlocal renderer_backend,info_pos
         parts = [f"{title} | t={float(current_time.item()):.3f}"]
         if point_store is not None:
             parts.append(f"cameras: {point_store.enabled_text()}")
@@ -504,7 +569,19 @@ def _show_glfw_with_renderer(
             parts.append(
                 f"views: {state} {input_view_index + 1}/{len(normalized_input_views)}"
             )
+        parts.append(renderer_backend.get_info_text(info_pos[0], info_pos[1], last_fb_size[0], last_fb_size[1]))
         glfw.set_window_title(window, " | ".join(parts))
+
+
+    keys_down: Set[int] = set()
+    dragging = False
+    last_mouse = (0.0, 0.0)
+    last_time = time.perf_counter()
+    scene_dirty = True
+    image_u8 = np.zeros(
+        (max(1, startup_window_h), max(1, startup_window_w), 3), dtype=np.uint8
+    )
+    last_fb_size = (0, 0)
 
     _update_window_title()
 
@@ -517,21 +594,14 @@ def _show_glfw_with_renderer(
     glBindTexture(GL_TEXTURE_2D, 0)
     glClearColor(0.02, 0.02, 0.02, 1.0)
 
-    keys_down: Set[int] = set()
-    dragging = False
-    last_mouse = (0.0, 0.0)
-    last_time = time.perf_counter()
-    scene_dirty = True
-    image_u8 = np.zeros(
-        (max(1, startup_window_h), max(1, startup_window_w), 3), dtype=np.uint8
-    )
-    last_fb_size = (0, 0)
+
 
     move_speed = 5.0
     slow_move_factor = 0.25
     mouse_sensitivity = 0.003
     key_rotate_speed = 1.6
     scroll_speed = 0.5
+    show_flow = False
 
     def _mouse_button_cb(_window: Any, button: int, action: int, _mods: int) -> None:
         nonlocal dragging, last_mouse, scene_dirty
@@ -544,8 +614,10 @@ def _show_glfw_with_renderer(
             scene_dirty = True
 
     def _cursor_pos_cb(_window: Any, xpos: float, ypos: float) -> None:
-        nonlocal last_mouse, scene_dirty
+        nonlocal last_mouse, scene_dirty, info_pos
         if not dragging:
+            info_pos = xpos,ypos
+            _update_window_title()            
             return
         last_x, last_y = last_mouse
         dx = float(xpos - last_x)
@@ -566,7 +638,7 @@ def _show_glfw_with_renderer(
     def _key_cb(
         _window: Any, key: int, _scancode: int, action: int, mods: int
     ) -> None:
-        nonlocal scene_dirty, cam_pos, cam_rot_c2w, current_time
+        nonlocal scene_dirty, cam_pos, cam_rot_c2w, current_time,show_flow
         nonlocal is_playing_input_views, has_started_input_views, playback_start_time
         cur_time_step = time_step*0.1 if mods & glfw.MOD_SHIFT else time_step
         if key == glfw.KEY_ESCAPE and action == glfw.PRESS:
@@ -583,6 +655,9 @@ def _show_glfw_with_renderer(
                 )
             _update_window_title()
             scene_dirty = True
+        if key == glfw.KEY_F and action == glfw.PRESS:
+            show_flow = not show_flow
+
         if key == glfw.KEY_H and action == glfw.PRESS:
             cloud_center = (
                 point_store.cloud_center
@@ -721,6 +796,7 @@ def _show_glfw_with_renderer(
                     fov_x=current_fov_x,
                     fov_y=current_fov_y,
                     current_time=current_time,
+                    show_flow = show_flow
                 )
 
             glViewport(0, 0, fb_w, fb_h)

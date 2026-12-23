@@ -65,9 +65,9 @@ class SceneInfo(NamedTuple):
     nerf_normalization: dict
     ply_path: str
 
-    def clip_to_duration(self, duration):
+    def clip_by_time(self, duration,offset):
         """return a new sceneinfo which has train_cameras clipped to the given duration"""
-        if duration <= 0.0:
+        if (duration is None or duration <= 0.0) and (offset is None or offset <= 0.0):
             return self
 
         if not self.train_cameras:
@@ -75,14 +75,27 @@ class SceneInfo(NamedTuple):
 
         min_timestamp = min(cam.timestamp for cam in self.train_cameras)
         max_timestamp = max(cam.timestamp for cam in self.train_cameras)
-        if max_timestamp - min_timestamp <= duration:
+
+        if duration is None:
+            duration = max_timestamp-min_timestamp
+
+        if offset is None or offset<=0.0:
+            offset = 0.0
+
+        # if cameras are within the requested offset just return them
+        if min_timestamp >= offset and min_timestamp+duration >= max_timestamp:
             return self
 
         clipped_train_cameras = [
-            cam for cam in self.train_cameras if cam.timestamp - min_timestamp <= duration
+            cam for cam in self.train_cameras if cam.timestamp> offset and cam.timestamp <= offset + duration
         ]
+        copied_cameras = []
+        for cam in clipped_train_cameras:
+            copied_cameras.append(cam._replace(timestamp=cam.timestamp - offset))
 
-        return self._replace(train_cameras=clipped_train_cameras)
+
+
+        return self._replace(train_cameras=copied_cameras)
 
     def with_copied_cameras(self, num_copies):
         """return a new sceneinfo which has train_cameras repeated num_copies time,

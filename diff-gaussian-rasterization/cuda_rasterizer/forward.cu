@@ -545,7 +545,7 @@ renderCUDA(
 		for (int ch = 0; ch < CHANNELS; ch++)
 			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
 		for (int ch = 0; ch < 2; ch++){
-			out_flow[ch * H * W + pix_id] = T==1.0 ? 0 : Flow[ch] / (1.0-T);
+			out_flow[ch * H * W + pix_id] = T==1.0 ? 0 : Flow[ch] ;
 		}
 		out_depth[pix_id] = D;
 	}

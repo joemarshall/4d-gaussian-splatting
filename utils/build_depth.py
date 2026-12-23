@@ -1,4 +1,5 @@
 import itertools
+from ntpath import exists
 import os
 from pathlib import Path
 import re
@@ -7,11 +8,17 @@ import torch
 import numpy as np
 from tqdm import tqdm
 from PIL import Image
-from torchvision.transforms.functional import pil_to_tensor, convert_image_dtype, normalize
+from torchvision.transforms.functional import (
+    pil_to_tensor,
+    convert_image_dtype,
+    normalize,
+)
 from depth_anything_3.utils.geometry import affine_inverse
+
 torch._dynamo.config.capture_scalar_outputs = True
 
 from concurrent.futures import ThreadPoolExecutor, wait
+
 
 def make_44x4_from_3x4(extrinsics):
     """
@@ -20,12 +27,13 @@ def make_44x4_from_3x4(extrinsics):
     :return: Tensor of shape (N, 4, 4)
     """
     N = extrinsics.shape[0]
-    output = torch.zeros((N,4,4), dtype=extrinsics.dtype, device=extrinsics.device)
+    output = torch.zeros((N, 4, 4), dtype=extrinsics.dtype, device=extrinsics.device)
     output[:, :3, :4] = extrinsics
     output[:, 3, 3] = 1.0
     return output
 
-#@torch.compile(fullgraph=True)
+
+# @torch.compile(fullgraph=True)
 def align_extrinsics_umeyama(prediction_extrinsics, extrinsics):
     pose_ref = affine_inverse(extrinsics)
     pose_est = affine_inverse(make_44x4_from_3x4(prediction_extrinsics))
@@ -63,11 +71,10 @@ def umeyama_alignment_unsafe(
     x_centered = x - mean_x
     y_centered = y - mean_y
     variance_x = x_centered.square().sum() / point_count
-    #torch._check(variance_x > torch.zeros(1, dtype=x.dtype, device=x.device), "Cannot estimate scale from zero-variance points")
+    # torch._check(variance_x > torch.zeros(1, dtype=x.dtype, device=x.device), "Cannot estimate scale from zero-variance points")
 
     covariance = y_centered.transpose(0, 1) @ x_centered / point_count
     u, singular_values, vh = torch.linalg.svd(covariance)
-
 
     correction = torch.ones(dimension, dtype=x.dtype, device=x.device)
     correction[-1] = torch.where(
@@ -77,9 +84,7 @@ def umeyama_alignment_unsafe(
     )
     rotation = (u * correction) @ vh
 
-    scale = (
-        (singular_values * correction).sum() / variance_x
-    )
+    scale = (singular_values * correction).sum() / variance_x
 
     translation = mean_y - scale * (mean_x @ rotation.transpose(0, 1))
     return rotation, translation, scale
@@ -93,6 +98,20 @@ def frame_and_camid_from_path(video_path):
             int(match.groups()[0]),
         )
     return ""
+
+def next_frame_name_from_path(img_path):
+    match = re.match(r"(\D)*(\d+)_(\d+)", img_path)
+    if match:
+        return f"{match.groups()[0]}{int(match.groups()[1]) + 1:05d}_{match.groups()[2]}"
+    else:
+        return ""
+
+def prev_frame_name_from_path(img_path):
+    match = re.match(r"(\D)*(\d+)_(\d+)", img_path)
+    if match:
+        return f"{match.groups()[0]}{int(match.groups()[1]) - 1:05d}_{match.groups()[2]}"
+    else:
+        return ""
 
 
 def depth_to_point_cloud_vectorized(depth, intrinsics, extrinsics, device=None):
@@ -317,7 +336,7 @@ def transform_depth_to_image_size(depth_tensor, image_tensor):
     return depth_tensor.reshape(orig_shape[:-2] + (h, w))
 
 
-def transform_tensor_to_depth_size(tensor):
+def transform_tensor_to_depth_size(tensor, scale_values=False):
     """
     Transform the input (image sized) tensor to match the depth model's expected input size.
     This includes resizing and clipping the tensor to make it a multiple of 14 on both axes.
@@ -328,6 +347,10 @@ def transform_tensor_to_depth_size(tensor):
     )
     if scale_size != (w, h):
         tensor = interpolate_2d(tensor, (scale_size[1], scale_size[0]))
+        if scale_values:
+            # scale the tensor values by the ratio of the new size to the original size
+            # this is used for flow where the values refer to pixel offsets
+            tensor = tensor * (scale_size[0] / w)
     if clip_size != scale_size:
         tensor = tensor[
             ...,
@@ -406,11 +429,11 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
     intrinsics = [one_intrinsic for _ in range(len(extrinsics))]
     print("Writing depth outputs")
 
-    extrinsics = torch.tensor(np.stack(extrinsics), device=device, dtype=tensor_dtype).unsqueeze(0)
+    extrinsics = torch.tensor(
+        np.stack(extrinsics), device=device, dtype=tensor_dtype
+    ).unsqueeze(0)
 
-    extrinsics_normalized = model._normalize_extrinsics(
-        extrinsics
-    )
+    extrinsics_normalized = model._normalize_extrinsics(extrinsics)
     intrinsics = torch.tensor(
         np.stack(intrinsics), dtype=tensor_dtype, device=device
     ).unsqueeze(0)
@@ -443,7 +466,9 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
             resized_image = transform_image_to_depth_size(img)
             img_tensor = pil_to_tensor(resized_image)
             img_tensor = convert_image_dtype(img_tensor, dtype=tensor_dtype)
-            img_tensor = normalize(img_tensor, mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+            img_tensor = normalize(
+                img_tensor, mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]
+            )
             loaded_images.append(img_tensor.pin_memory())
         return img_names, torch.stack(loaded_images, dim=0)  # (N, 3, H, W)
 
@@ -548,7 +573,9 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
 
     first_launch = False
 
-    def launch_model_task(img_names, processed_imgs, extrinsics,extrinsics_normalized, intrinsics):
+    def launch_model_task(
+        img_names, processed_imgs, extrinsics, extrinsics_normalized, intrinsics
+    ):
         nonlocal first_launch
         print(f"Launching model, device:{device}")
         processed_imgs = processed_imgs.unsqueeze(0).to(
@@ -565,7 +592,9 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
                 activities = [ProfilerActivity.CPU, ProfilerActivity.CUDA]
                 with profile(activities=activities) as prof:
                     raw_output = compiled_fn(
-                        processed_imgs, extrinsics=extrinsics_normalized, intrinsics=intrinsics
+                        processed_imgs,
+                        extrinsics=extrinsics_normalized,
+                        intrinsics=intrinsics,
                     )
                 prof.export_chrome_trace("first_run.json")
 
@@ -579,25 +608,31 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
                     )
                 elif compiled_fn is not None:
                     raw_output = compiled_fn(
-                        processed_imgs, extrinsics=extrinsics_normalized, intrinsics=intrinsics
+                        processed_imgs,
+                        extrinsics=extrinsics_normalized,
+                        intrinsics=intrinsics,
                     )
                 else:
                     raw_output = wrapper(
-                        processed_imgs, extrinsics=extrinsics_normalized, intrinsics=intrinsics
+                        processed_imgs,
+                        extrinsics=extrinsics_normalized,
+                        intrinsics=intrinsics,
                     )
             depth = raw_output[0][0]
             prediction_extrinsics = raw_output[1]
 
-            _,_,scale_adjustment = align_extrinsics_umeyama(
-                prediction_extrinsics[0], extrinsics[0])
-
+            _, _, scale_adjustment = align_extrinsics_umeyama(
+                prediction_extrinsics[0], extrinsics[0]
+            )
 
             prediction_depth = depth / scale_adjustment
-            time_before_cpu = time.time()-start_time
+            time_before_cpu = time.time() - start_time
             prediction_depth = prediction_depth.to(device="cpu")
 
             time_taken = time.time() - start_time
-            print(f"Model run complete, device: {device}, time: {time_taken} (before cpu {time_before_cpu})")
+            print(
+                f"Model run complete, device: {device}, time: {time_taken} (before cpu {time_before_cpu})"
+            )
             del raw_output
         except Exception as e:
             print(f"Error in model execution: {e}")
@@ -606,9 +641,13 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
         torch.cuda.memory.empty_cache()
         return prediction_depth, img_names
 
-    depth_pool = ThreadPoolExecutor(max_workers=1)
-    load_pool = ThreadPoolExecutor(max_workers=5)
-    save_pool = ThreadPoolExecutor(max_workers=2)
+    NUM_CONCURRENT_LOADS = 15
+    NUM_CONCURRENT_PROCESSES = 2
+    NUM_CONCURRENT_SAVES = 10
+
+    depth_pool = ThreadPoolExecutor(max_workers=NUM_CONCURRENT_PROCESSES)
+    load_pool = ThreadPoolExecutor(max_workers=NUM_CONCURRENT_LOADS)
+    save_pool = ThreadPoolExecutor(max_workers=NUM_CONCURRENT_SAVES)
     futures = []
 
     completed = len(ids_by_frame)
@@ -639,19 +678,18 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
                         process_res=max(clip_size),
                         extrinsics=extrinsics[0].cpu().numpy(),
                         intrinsics=intrinsics[0].cpu().numpy(),
-                        process_res_method="upper_bound_crop"
+                        process_res_method="upper_bound_crop",
                     )
                     print(
                         f"First frame prediction range: {np.max(pred.depth)} {np.min(pred.depth)}"
                     )
-
 
                 process_futures.append(
                     depth_pool.submit(
                         launch_model_task,
                         img_names,
                         processed_imgs,
-                        extrinsics_normalized = extrinsics_normalized,
+                        extrinsics_normalized=extrinsics_normalized,
                         extrinsics=extrinsics,
                         intrinsics=intrinsics,
                     )
@@ -674,6 +712,7 @@ def calculate_depths(output_path: Path, ignore_existing: bool = False):
                 return_when="FIRST_COMPLETED",
             )
 
+
 def calculate_flows(output_path: Path, ignore_existing: bool = False):
     import ptlflow
 
@@ -682,27 +721,50 @@ def calculate_flows(output_path: Path, ignore_existing: bool = False):
     image_names = [str(image.name) for image in images]
 
 
-    model = ptlflow.get_model('fastflownet', ckpt_path='things')
+    model = ptlflow.get_model('liteflownet2', ckpt_path='sintel')
+
+    #model = ptlflow.get_model("memflow_t_localcorr_triton", ckpt_path="things")
+    #model = ptlflow.get_model("flow_anything", ckpt_path="mixed_tskh432")
+    #    model = ptlflow.get_model('fastflownet', ckpt_path='things')
     model.eval()
     model.to(device="cuda")
 
 
-    #flow_pool = ThreadPoolExecutor(max_workers=1)
-    load_pool = ThreadPoolExecutor(max_workers=5)
-    save_pool = ThreadPoolExecutor(max_workers=2)
+    NUM_CONCURRENT_LOADS = 15
+    NUM_CONCURRENT_PROCESSES = 1
+    NUM_CONCURRENT_SAVES = 2
 
+
+    flow_pool = ThreadPoolExecutor(max_workers=NUM_CONCURRENT_PROCESSES)
+    load_pool = ThreadPoolExecutor(max_workers=NUM_CONCURRENT_LOADS)
+    save_pool = ThreadPoolExecutor(max_workers=NUM_CONCURRENT_SAVES)
 
     image_ids = [
         (frame_and_camid_from_path(image_name), str(image_path / image_name))
         for image_name in image_names
     ]
 
+    ids_sorted_by_camera_and_frame = sorted(image_ids, key=lambda x: (x[0][1], x[0][0]))
 
-    ids_sorted_by_camera_and_frame = sorted(image_ids, key=lambda x: (x[0][1],x[0][0]) )
+    if ignore_existing:
+        filtered_ids = []
+        print(list(Path(x[1].replace(".png", ".flow")).exists() for x in ids_sorted_by_camera_and_frame[:10]))
+        missing_flag = [Path(x[1]).exists() and not Path(x[1].replace(".png", ".flow")).exists() for x in ids_sorted_by_camera_and_frame]
+        missing_flag = [False] + missing_flag + [False]
+        print(missing_flag[0:20])
+        for x in range(1,len(missing_flag)-1):
+            if missing_flag[x-1] or missing_flag[x+1] or missing_flag[x]:
+                filtered_ids.append(ids_sorted_by_camera_and_frame[x-1])
+        ids_sorted_by_camera_and_frame = filtered_ids
+        print("Filtered:", len(ids_sorted_by_camera_and_frame), "images to process for flow calculation")
+                
 
-    batch_groups = list(itertools.batched(ids_sorted_by_camera_and_frame,5))
+    # single image at a time, because flow is calculated 
+    # with only one new image per flow                     
+    batch_groups = [[x] for x in ids_sorted_by_camera_and_frame]
+    #batch_groups = list(itertools.batched(ids_sorted_by_camera_and_frame, 5))
 
-    tensor_dtype= torch.float32
+    tensor_dtype = torch.float32
 
     load_futures = []
     process_futures = []
@@ -721,8 +783,8 @@ def calculate_flows(output_path: Path, ignore_existing: bool = False):
             resized_image = transform_image_to_depth_size(img)
             img_tensor = pil_to_tensor(resized_image)
             img_tensor = convert_image_dtype(img_tensor, dtype=tensor_dtype)
-            #img_tensor = normalize(img_tensor, mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-            loaded_images.append((img_id,img_tensor.pin_memory()))
+            # img_tensor = normalize(img_tensor, mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+            loaded_images.append((img_id, img_tensor.pin_memory()))
         return img_names, loaded_images
 
     def process_flow_task(images):
@@ -730,41 +792,35 @@ def calculate_flows(output_path: Path, ignore_existing: bool = False):
         flow_total = None
 
         if images[1] is None or (images[0] is None and images[2] is None):
-            return None,None
-        
+            return None, None
+
         if images[0] is not None:
-            count= count+1.0
-            inputs = torch.cat([images[1][1].unsqueeze(0),images[0][1].unsqueeze(0)],dim=0)
+            count = count + 1.0
+            inputs = torch.cat(
+                [images[1][1].unsqueeze(0), images[0][1].unsqueeze(0)], dim=0
+            )
             with torch.no_grad():
                 with torch.autocast(device_type="cuda"):
-                    predictions = model({"images":inputs.unsqueeze(0)})
-                    flow = predictions['flows']
-                    flow_total=-flow
+                    predictions = model({"images": inputs.unsqueeze(0)})
+                    flow = predictions["flows"]
+                    flow_total = -flow
 
         if images[2] is not None:
-            count = count+1.0
-            inputs = torch.cat([images[1][1].unsqueeze(0),images[2][1].unsqueeze(0)],dim=0)
+            count = count + 1.0
+            inputs = torch.cat(
+                [images[1][1].unsqueeze(0), images[2][1].unsqueeze(0)], dim=0
+            )
             with torch.no_grad():
                 with torch.autocast(device_type="cuda"):
-                    predictions = model({"images":inputs.unsqueeze(0)})
-                    flow = predictions['flows']
-                    flow_total=flow if flow_total is None else flow_total+flow
-        return flow_total / count,images[1][0]
-
-
-
-
-
-            
-
-        inputs = torch.cat()
-        with torch.no_grad():
-                with torch.autocast(device_type="cuda"):
-                    predictions = model({"images":inputs.unsqueeze(0)})
+                    predictions = model({"images": inputs.unsqueeze(0)})
+                    flow = predictions["flows"]
+                    flow_total = flow if flow_total is None else flow_total + flow
+        return flow_total / count, images[1][0]
 
 
     def save_flow_task(flow_tensor, img_names):
-        #print(">", end="", flush=True)
+        # print(">", end="", flush=True)
+        print(f"Saving flow for {len(img_names)} images ")
         for i, x in enumerate(img_names):
             flow_path = x.replace(".png", f".flow")
             # print(torch.max(depth_tensor[i]), torch.min(depth_tensor[i]))
@@ -773,78 +829,93 @@ def calculate_flows(output_path: Path, ignore_existing: bool = False):
             # print(f"Saving depth {x}:{depth_tensor_i.shape}")
             torch.save(flow_tensor_i, flow_path)
         return img_names
-    
 
-    with tqdm(total=len(ids_sorted_by_camera_and_frame), desc="Flow Calculation") as pbar:
+    with tqdm(
+        total=len(ids_sorted_by_camera_and_frame), desc="Flow Calculation"
+    ) as pbar:
         load_pos = 0
         save_pos = 0
         last_cam = None
 
-        loaded_image_queue = [None,None,None]
+        loaded_image_queue = [None, None, None]
 
         waiting_load_futures = 0
         finished_pos = len(ids_sorted_by_camera_and_frame)
-        while load_pos < len(batch_groups) or len(load_futures)+len(process_futures)+len(save_futures)>0:
-            if len(load_futures)<5 and load_pos<len(batch_groups):
+        while (
+            load_pos < len(batch_groups)
+            or len(load_futures) + len(process_futures) + len(save_futures) > 0
+        ):
+            if len(load_futures) < NUM_CONCURRENT_LOADS and load_pos < len(batch_groups):
                 batch = batch_groups[load_pos]
-                load_futures.append(
-                        load_pool.submit(load_frame_images_for_flow, batch)
-                )
-                load_pos+=1
+                load_futures.append(load_pool.submit(load_frame_images_for_flow, batch))
+                load_pos += 1
             last_batch = load_pos == len(batch_groups)
-            if len(load_futures)>0 and load_futures[0].done():
+
+            if len(load_futures) > 0 and load_futures[0].done() and (len(processing_intermediate_queue)<30):
                 f = load_futures[0]
                 load_futures.remove(f)
                 # now process this images
-                save_values = []
-                save_names = []
                 image_names, frame_data = f.result()
 
                 # calculate per-pixel target flow for each frame by:
                 # 1) Get flow from prev->this frame
                 # 2) Get flow from this->next frame
-                # 3) Average the two (except for first and last frames)                 
+                # 3) Average the two (except for first and last frames)
 
-                for (img_name, ((frame_id,cam_id),img_tensor)) in zip(image_names,frame_data):
-                    if last_cam != cam_id:
-                        loaded_image_queue=loaded_image_queue[1:]
-                        loaded_image_queue.append(None) 
-                        flows,img_name_out = process_flow_task(loaded_image_queue)
-                        if flows is not None:
-                            save_values.append(flows)
-                            save_names.append(img_name_out)
-                        print("Next cam")
+                img_name = image_names[0]
+                ((frame_id, cam_id), img_tensor) = frame_data[0]
 
-                    loaded_image_queue=loaded_image_queue[1:]
-                    loaded_image_queue.append((img_name,img_tensor.to(device="cuda")))
-                    flows,img_name_out = process_flow_task(loaded_image_queue)
-                    if flows is not None:
-                        save_values.append(flows)
-                        save_names.append(img_name_out)
-                    last_cam = cam_id
-                if last_batch:
-                    # output final image
-                    loaded_image_queue=loaded_image_queue[1:]
-                    loaded_image_queue.append(None) 
-                    flows,img_name_out = process_flow_task(loaded_image_queue)
-                    if flows is not None:
-                        save_values.append(flows)
-                        save_names.append(img_name_out)
-                save_futures.append(save_pool.submit(save_flow_task,save_values,save_names))
+                if last_cam != cam_id:
+                    loaded_image_queue = loaded_image_queue[1:]
+                    loaded_image_queue.append(None)
+
+                    process_futures.append(flow_pool.submit(process_flow_task, loaded_image_queue))
+
+                    print("Next cam")
+
+                loaded_image_queue = loaded_image_queue[1:]
+                loaded_image_queue.append((img_name, img_tensor.to(device="cuda", non_blocking=True)))
+                do_processing = (loaded_image_queue[1] is not None) and (
+                    not Path(
+                        loaded_image_queue[1][0].replace(".png", ".flow")
+                    ).exists()
+                    or not ignore_existing
+                )
+                if do_processing:
+                    print("Processing flow for", img_name)
+                    process_futures.append(flow_pool.submit(process_flow_task, loaded_image_queue))
+                else:
+                    print("Skipping existing flow for", img_name)
+                    pbar.update(1)
+
+                last_cam = cam_id
+                if last_batch and len(load_futures) == 0 and len(processing_intermediate_queue) == 0:
+                    loaded_image_queue = loaded_image_queue[1:]
+                    loaded_image_queue.append(None)
+                    process_futures.append(flow_pool.submit(process_flow_task, loaded_image_queue))
+
+            process_ready = [future for future in process_futures if future.done()]
+            for f in process_ready:
+                process_futures.remove(f)
+                save_values,save_names = f.result()
+                if save_values is not None and save_names is not None:
+                    save_futures.append(
+                        save_pool.submit(save_flow_task, [save_values], [save_names])
+                    )
 
             save_ready = [future for future in save_futures if future.done()]
             for f in save_ready:
                 save_futures.remove(f)
                 result = f.result()
                 pbar.update(len(result))
-            if len(load_futures + save_futures + process_futures)>0:
+            print("LPS:",len(load_futures), len(process_futures), len(save_futures),len(processing_intermediate_queue))
+            waiting_futures = [ f for f in load_futures + save_futures + process_futures if not f.done()]
+            if len(waiting_futures) > 0:
                 wait(
-                    load_futures + save_futures + process_futures,
+                    waiting_futures,
                     return_when="FIRST_COMPLETED",
                 )
     print("Got all flow values")
-
-
 
 
 def intrinsics_from_colmap_camera_file(colmap_path, dest_w, dest_h):
@@ -1028,26 +1099,26 @@ if __name__ == "__main__":
     calculate_flows(output_path, ignore_existing=True)
 #    calculate_depths(output_path, ignore_existing=True)
 
-    # tensor = torch.rand(2074, 2104)
-    # #    tensor = torch.rand(1, 1, 2073, 2005)
-    # transformed_tensor = transform_tensor_to_depth_size(tensor)
-    # print(transformed_tensor.shape, tensor.shape)
+# tensor = torch.rand(2074, 2104)
+# #    tensor = torch.rand(1, 1, 2073, 2005)
+# transformed_tensor = transform_tensor_to_depth_size(tensor)
+# print(transformed_tensor.shape, tensor.shape)
 
-    # image_size_tensor = transform_depth_to_image_size(transformed_tensor, tensor)
-    # print(
-    #     image_size_tensor.shape,
-    #     tensor.shape,
-    #     "ImgSize tensor:\n",
-    #     image_size_tensor[..., 0:10, 0:10],
-    # )
-    # retransformed = transform_tensor_to_depth_size(image_size_tensor)
-    # print(torch.count_nonzero(retransformed < 0.0))
-    # print(
-    #     retransformed.shape,
-    #     tensor.shape,
-    #     torch.all(retransformed == transformed_tensor),
-    # )
-    # if torch.any(retransformed != transformed_tensor):
-    #     print("Error: retransformed tensor does not match original transformed tensor")
-    #     print("Original transformed tensor:\n", transformed_tensor)
-    #     print("Retransformed tensor:\n", retransformed)
+# image_size_tensor = transform_depth_to_image_size(transformed_tensor, tensor)
+# print(
+#     image_size_tensor.shape,
+#     tensor.shape,
+#     "ImgSize tensor:\n",
+#     image_size_tensor[..., 0:10, 0:10],
+# )
+# retransformed = transform_tensor_to_depth_size(image_size_tensor)
+# print(torch.count_nonzero(retransformed < 0.0))
+# print(
+#     retransformed.shape,
+#     tensor.shape,
+#     torch.all(retransformed == transformed_tensor),
+# )
+# if torch.any(retransformed != transformed_tensor):
+#     print("Error: retransformed tensor does not match original transformed tensor")
+#     print("Original transformed tensor:\n", transformed_tensor)
+#     print("Retransformed tensor:\n", retransformed)

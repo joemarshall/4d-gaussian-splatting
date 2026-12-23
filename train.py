@@ -451,7 +451,8 @@ if __name__ == "__main__":
         batch_size,
         prune_short_timespan_iters=None,
         generate_prefilter_masks=False,
-        clip_duration=None
+        clip_duration=None,
+        clip_offset=None
     ):
 
         if dataset.frame_ratio > 1:
@@ -501,7 +502,8 @@ if __name__ == "__main__":
             num_pts=num_pts,
             num_pts_ratio=num_pts_ratio,
             time_duration=time_duration,
-            clip_duration=clip_duration
+            clip_duration=clip_duration,
+            clip_offset=clip_offset
         )
         loaded_checkpoint = False
         if checkpoint == "auto_latest":
@@ -1164,6 +1166,7 @@ if __name__ == "__main__":
     parser.add_argument("--exhaust_test", action="store_true")
     parser.add_argument("--logpath", type=str, default="")
     parser.add_argument("--clip_duration",type=float, default=0.0, help="If > 0, clip the dataset to this duration (in seconds) for faster testing.")
+    parser.add_argument("--clip_offset",type=float, default=0.0, help="Offset for the clip duration (in seconds).")
     parser.add_argument(
         "--prune_short_timespan_iters",
         nargs="+",
@@ -1260,7 +1263,9 @@ if __name__ == "__main__":
             args.batch_size,
             prune_short_timespan_iters=args.prune_short_timespan_iters,
             generate_prefilter_masks=args.generate_prefilter_masks,
-            clip_duration=args.clip_duration
+            clip_duration=args.clip_duration,
+            clip_offset=args.clip_offset
+
         )
         # All done
         print("\nTraining complete.")

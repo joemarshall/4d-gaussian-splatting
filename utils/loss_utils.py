@@ -253,12 +253,25 @@ def loss_depth(
 def loss_optical_flow(
     render_package, gt_image, gt_depth, gt_flow, gaussians, args, iterations, max_iterations
 ):
-    
-    flow_out_scaled = build_depth.transform_tensor_to_depth_size(render_package["flow"])
+
+
+    # flow from renderer is in pixels/second, from ground truth is in pixels/frame
+    # so scale by framerate (and scale the size of the values in transform_tensror_to_depth_size, because
+    # they relate to pixels)
+    flow_out_scaled = build_depth.transform_tensor_to_depth_size(render_package["flow"],scale_values=True)
     flow_out_scaled = flow_out_scaled * (1.0/30.0)
-    # just optimize to zero flow i.e. stopped
-    return torch.abs(flow_out_scaled).mean()
-    # # print(f"Mean flows: {flow_out_scaled.mean().item()} {gt_flow.mean().item()}")
-    # # print(f"Max flows: {flow_out_scaled.max().item()} {gt_flow.max().item()}")
-    # # print(f"Min flows: {flow_out_scaled.min().item()} {gt_flow.min().item()}")
-    # return l1_loss(flow_out_scaled,gt_flow)
+
+    # flip y in ground truth flow to match renderer convention 
+    gt_flow[1, :, :] = -gt_flow[1, :, :]
+
+    # # test fn: optimise to zero flow i.e. stopped
+    # return torch.abs(flow_out_scaled).mean()
+
+    PIXEL_FLOW_THERESHOLD = 4.0
+
+    # flow < X pixels is roughly same as zero flow so truncate pixel flow
+    flow_out_scaled[torch.abs(flow_out_scaled) < PIXEL_FLOW_THERESHOLD] = 0.0
+    gt_flow[torch.abs(gt_flow) < PIXEL_FLOW_THERESHOLD] = 0.0
+
+    return l1_loss(flow_out_scaled,gt_flow)
+

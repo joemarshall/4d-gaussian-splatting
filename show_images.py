@@ -393,13 +393,15 @@ def render_set(model_path, iteration, views, gaussians, pipeline, background):
                 + 0
             )
 
-            rendering = render_wrapper(
+            render_package = render_wrapper(
                 view.cam.cuda(),
                 gaussians,
                 pipeline,
                 background,
                 tensor_gradient_2d_buffer,
-            )["render"]
+            )
+            rendering = render_package["render"]
+            flow = render_package["flow"]
             if view.img is not None:
                 gt = view.img[0:3, :, :]
                 combined = torch.cat([gt, rendering], dim=1)
@@ -589,12 +591,12 @@ try:
 #            prune_mask = (gaussians.get_cov_t() < 0.01).squeeze()
 
             #prune_mask = (gaussians.get_opacity < 0.9).squeeze()
-            cov_t = gaussians.get_cov_t().squeeze()
-            prune_mask = cov_t < 0.5
+            #cov_t = gaussians.get_cov_t().squeeze()
+            #prune_mask = cov_t < 0.5
             # static_threshold = torch.quantile(cov_t, 0.5)
 #            prune_mask|= (cov_t > static_threshold).squeeze()
-            clone_split_prune(gaussians, None, None, prune_mask)
-            print("Pruned:",prune_mask.shape[0]," -> ",gaussians.get_xyz.shape[0])
+            #clone_split_prune(gaussians, None, None, prune_mask)
+            #print("Pruned:",prune_mask.shape[0]," -> ",gaussians.get_xyz.shape[0])
             #gaussians.reset_opacity(max_val = 1.0, min_val=1.0)
             
 
