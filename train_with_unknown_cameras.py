@@ -520,9 +520,10 @@ if __name__ == "__main__":
 
 
     # make depth image for each frame for training
-    from utils.build_depth import calculate_depths
+    from utils.build_depth import calculate_depths, calculate_flows
 
     calculate_depths(args.output_folder, ignore_existing=True)
+    calculate_flows(args.output_folder, ignore_existing=True)
 
 
     if args.fix_camera_resolution:
