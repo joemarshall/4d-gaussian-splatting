@@ -639,6 +639,7 @@ OptimizationParams:
     lambda_depth: 0.2
     lambda_dssim: 0.2
     lambda_opa_bistable: 0.2
+    lambda_optical_flow: 0.2
     prune_st_score_threshold: 0.1
     fastgs_num_sample_cams: 90
     fastgs_final_prune_num_sample_cams: 90
